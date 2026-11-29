@@ -1565,8 +1565,10 @@ jobs:
       - name: 配置内核选项
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
+          # Bazel 按源码状态将 KALLSYMS_ALL 保留为默认配置；不要重复追加到
+          # fragment，否则 savedefconfig 会删掉它并导致校验失败。
+          grep -q '^CONFIG_KALLSYMS_ALL=y$' "$DEFCONFIG" || echo 'CONFIG_KALLSYMS_ALL=y' >> "$DEFCONFIG"
           cat >> "$DEFCONFIG" << 'EOF'
-          CONFIG_KALLSYMS_ALL=y
           CONFIG_DEBUG_KERNEL=y
           CONFIG_TMPFS_XATTR=y
           CONFIG_TMPFS_POSIX_ACL=y
@@ -1651,13 +1653,8 @@ jobs:
             fi
           fi
 
-          CURRENT_SUB="${{ inputs.sub_level }}"
-          if [[ ! "$CURRENT_SUB" =~ ^[0-9]+$ ]]; then
-            CURRENT_SUB=99999
-          fi
-          if [[ "${{ inputs.android_version }}" == "android13" && "${{ inputs.kernel_version }}" == "5.15" && "$CURRENT_SUB" -ge 74 && "$CURRENT_SUB" -le 137 ]]; then
-            echo "CONFIG_KALLSYMS=y" >> "$DEFCONFIG"
-            # 修复 5.15.74~5.15.137: kallsyms_on_each_symbol 仅在 LIVEPATCH 下编译，导致链接失败
+          if [ "${{ inputs.kernel_version }}" == "5.15" ]; then
+            # kallsyms_on_each_symbol 仅在 LIVEPATCH 下编译，导致旧版 5.15 链接失败
             KALLSYMS_C="./common/kernel/kallsyms.c"
             if [ -f "$KALLSYMS_C" ] \
               && grep -qF 'int kallsyms_on_each_symbol' "$KALLSYMS_C" \
