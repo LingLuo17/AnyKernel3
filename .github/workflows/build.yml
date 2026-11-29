@@ -1565,8 +1565,9 @@ jobs:
       - name: 配置内核选项
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
-          # Bazel 按源码状态将 KALLSYMS_ALL 保留为默认配置；不要重复追加到
-          # fragment，否则 savedefconfig 会删掉它并导致校验失败。
+          # KSU/KPM 依赖 KALLSYMS_ALL；基础 gki_defconfig 未显式开启时补进 fragment。
+          # 注意 kleaf 的 savedefconfig 校验发生在 fragment 应用之前，这一行影响不到它
+          # （该校验由 scripts/kleaf_fixes/disable_check_defconfig.py 关闭）。
           grep -q '^CONFIG_KALLSYMS_ALL=y$' "$DEFCONFIG" || echo 'CONFIG_KALLSYMS_ALL=y' >> "$DEFCONFIG"
           cat >> "$DEFCONFIG" << 'EOF'
           CONFIG_DEBUG_KERNEL=y
@@ -1699,6 +1700,11 @@ jobs:
             # 整行 sed 只删首行会留下残缺字典导致 BUILD.bazel 语法错误，
             # 改用脚本按属性/字典条目/select 块三种形态完整移除
             python3 "$GITHUB_WORKSPACE/scripts/kleaf_fixes/strip_kmi_strict_mode.py" ./common/BUILD.bazel
+            # kleaf 对 kernel_aarch64 默认 check_defconfig="minimized"（savedefconfig 必须与
+            # gki_defconfig 一致，且在 KSU fragment 应用之前执行）。SukiSU-Nova 的 KPM
+            # `select KALLSYMS_ALL`，kconfig 据此把它当作默认值，savedefconfig 便省略
+            # CONFIG_KALLSYMS_ALL=y 导致校验失败；与 build.sh 路径一样关闭该校验
+            python3 "$GITHUB_WORKSPACE/scripts/kleaf_fixes/disable_check_defconfig.py" ./common/BUILD.bazel
             rm -rf ./common/android/abi_gki_protected_exports_*
             sed -i "/stable_scmversion_cmd/s/-maybe-dirty//g" ./build/kernel/kleaf/impl/stamp.bzl
           fi
