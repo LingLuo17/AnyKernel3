@@ -1567,6 +1567,7 @@ jobs:
         run: |
           cat >> "$DEFCONFIG" << 'EOF'
           CONFIG_KALLSYMS_ALL=y
+          CONFIG_DEBUG_KERNEL=y
           CONFIG_TMPFS_XATTR=y
           CONFIG_TMPFS_POSIX_ACL=y
           EOF
@@ -1587,6 +1588,17 @@ jobs:
           # 禁用 KSU 时源码里没有 KernelSU，CONFIG_KSU 会被 bazel defconfig 校验拒绝
           if [ "${{ inputs.ksu_mode }}" != "禁用KSU" ]; then
             echo "CONFIG_KSU=y" >> "$DEFCONFIG"
+          fi
+
+          # SukiSU-Nova builtin 的 ksu_avc_has_perm_compat 依赖 KSU_COMPAT_HAS_SELINUX_STATE，
+          # 但 6.6+ 的 avc_has_perm 已去掉 &selinux_state 参数（struct selinux_state 仍存在，
+          # 仅供其他用途），因此按版本判断，与 main 分支一致。
+          if [ "${{ inputs.ksu_variant }}" == "SukiSU-Nova" ]; then
+            UTIL_H="KernelSU/kernel/include/util.h"
+            if [ -f "$UTIL_H" ] && grep -q 'avc_has_perm(&selinux_state, __VA_ARGS__)' "$UTIL_H"; then
+              sed -i -E 's|^#if defined\(KSU_COMPAT_HAS_SELINUX_STATE\)$|#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0) \&\& defined(KSU_COMPAT_HAS_SELINUX_STATE)|' "$UTIL_H"
+              echo "已修正 SukiSU-Nova builtin 的 ksu_avc_has_perm_compat 版本守卫"
+            fi
           fi
 
           # SukiSU-Nova main 分支把 KSU_SUSFS 的 Kconfig 默认值设为 y；未集成 SUSFS
@@ -1643,9 +1655,9 @@ jobs:
           if [[ ! "$CURRENT_SUB" =~ ^[0-9]+$ ]]; then
             CURRENT_SUB=99999
           fi
-          if [[ "${{ inputs.ksu_variant }}" == "BakaSU" && "${{ inputs.android_version }}" == "android13" && "${{ inputs.kernel_version }}" == "5.15" && "$CURRENT_SUB" -ge 74 && "$CURRENT_SUB" -le 137 ]]; then
+          if [[ "${{ inputs.android_version }}" == "android13" && "${{ inputs.kernel_version }}" == "5.15" && "$CURRENT_SUB" -ge 74 && "$CURRENT_SUB" -le 137 ]]; then
             echo "CONFIG_KALLSYMS=y" >> "$DEFCONFIG"
-            # 修复 5.15.74~5.15.137: kallsyms_on_each_symbol 仅在 LIVEPATCH 下编译，导致 BakaSU 链接失败
+            # 修复 5.15.74~5.15.137: kallsyms_on_each_symbol 仅在 LIVEPATCH 下编译，导致链接失败
             KALLSYMS_C="./common/kernel/kallsyms.c"
             if [ -f "$KALLSYMS_C" ] \
               && grep -qF 'int kallsyms_on_each_symbol' "$KALLSYMS_C" \
