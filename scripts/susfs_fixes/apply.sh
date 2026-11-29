@@ -92,6 +92,46 @@ verify_finasu_native_susfs() {
   echo "FinaSU 原生 SUSFS 集成校验通过"
 }
 
+# FinaSU selinux_hide.c 的 cap_capable_fn / audit_log_n_untrustedstring_fn /
+# security_validate_transition_fn 声明位于条件块外，但其唯一使用点
+# my_inode_setxattr() 与 selinux_hide_init() 中的符号解析赋值都在
+# #ifndef CONFIG_KSU_SUSFS 分支内。SUSFS 构建下三者成为未使用变量，
+# clang -Werror,-Wunused-variable 直接中断编译。把声明包进同名条件，
+# 与使用点保持一致；非 SUSFS 构建不受影响。上游已自行修复时跳过。
+fix_finasu_selinux_hide_decls() {
+  local f="$KERNEL_ROOT/KernelSU/kernel/feature/selinux_hide.c"
+  [ -f "$f" ] || return 0
+  grep -q 'cap_capable_fn' "$f" || return 0
+  python3 - "$f" <<'PYEOF'
+import re, sys
+
+path = sys.argv[1]
+s = open(path, encoding="utf-8", errors="surrogateescape").read()
+
+# 三个声明的完整文本（含 6.6 版本分岔的 #if/#else/#endif）
+pat = re.compile(
+    r"static int \(\*cap_capable_fn\)[^\n]*\n[^\n]*\n"
+    r"static void \(\*audit_log_n_untrustedstring_fn\)[^\n]*\n"
+    r"#if LINUX_VERSION_CODE >= KERNEL_VERSION\(6, 6, 0\)\n"
+    r"static int \(\*security_validate_transition_fn\)[^\n]*\n"
+    r"#else\n"
+    r"static int \(\*security_validate_transition_fn\)[^\n]*\n[^\n]*\n"
+    r"#endif\n"
+)
+m = pat.search(s)
+if not m:
+    if "#ifndef CONFIG_KSU_SUSFS\nstatic int (*cap_capable_fn)" in s:
+        print("selinux_hide.c: declarations already guarded, skip")
+        sys.exit(0)
+    print("::error::selinux_hide.c: 未找到预期的三处函数指针声明（上游结构可能已变化）", file=sys.stderr)
+    sys.exit(1)
+
+s = s[:m.start()] + "#ifndef CONFIG_KSU_SUSFS\n" + m.group(0) + "#endif\n" + s[m.end():]
+open(path, "w", encoding="utf-8", errors="surrogateescape").write(s)
+print("selinux_hide.c: wrapped cap_capable/audit_log/security_validate_transition declarations in #ifndef CONFIG_KSU_SUSFS")
+PYEOF
+}
+
 case "$KSU_VARIANT" in
   "SukiSU-Nova"|"BakaSU")
     echo "SukiSU-Nova/BakaSU 使用内置 SUSFS 支持"
@@ -99,6 +139,7 @@ case "$KSU_VARIANT" in
   "FinaSU")
     echo "FinaSU 使用树内原生 SUSFS 集成（驱动侧不打补丁，形态同 SukiSU-Nova/BakaSU）"
     verify_finasu_native_susfs
+    fix_finasu_selinux_hide_decls
     ;;
 esac
 
