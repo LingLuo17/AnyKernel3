@@ -1629,6 +1629,9 @@ jobs:
                 echo "错误: 已请求启用 KPM，但当前 KernelSU 代码未声明 CONFIG_KPM" >&2
                 exit 1
               fi
+            elif [ "${{ inputs.ksu_variant }}" == "SukiSU-Nova" ]; then
+              # 上游 KPM 已默认启用，选择关闭时必须显式覆盖默认值。
+              echo "# CONFIG_KPM is not set" >> "$DEFCONFIG"
             fi
           elif [ "${{ inputs.ksu_variant }}" == "FinaSU" ]; then
             if [ "${{ inputs.use_kpm }}" == "true" ]; then
