@@ -3,8 +3,8 @@ set -euo pipefail
 
 CHANNEL="${1:-release}"
 KSU_DIR="${2:-KernelSU}"
-# 上游安装包迁到 sukisu-nova/Release，APK 提交在 manager-ci 分支，manifest.json 字段与 Gitea Release 兼容
-API="https://cnb.cool/sukisu-nova/Release/-/git/raw"
+# 上游安装包迁到 Codeberg，manager-ci Release 的字段与 Gitea API 兼容
+API="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases"
 ACCEPT="Accept: application/json"
 
 case "$CHANNEL" in
@@ -26,7 +26,7 @@ if [ "$ROLLING" = false ]; then
 fi
 
 if [ "$ROLLING" = true ]; then
-  RELEASE=$(curl -fsSL --retry 3 --max-time 30 "$API/manager-ci/manifest.json")
+  RELEASE=$(curl -fsSL --retry 3 --max-time 30 "$API/tags/manager-ci")
 fi
 
 TAG=$(printf '%s' "$RELEASE" | jq -r '.tag_name')
