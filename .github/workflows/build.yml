@@ -1602,6 +1602,15 @@ jobs:
               sed -i -E 's|^#if defined\(KSU_COMPAT_HAS_SELINUX_STATE\)$|#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0) \&\& defined(KSU_COMPAT_HAS_SELINUX_STATE)|' "$UTIL_H"
               echo "已修正 SukiSU-Nova builtin 的 ksu_avc_has_perm_compat 版本守卫"
             fi
+
+            # builtin unity 构建在非 debug 配置下强制 -g0；内核启用 gendwarfksyms 时
+            # core/init.o 必须仍有 DWARF，否则在 drivers/kernelsu 处中断编译。
+            CFLAGS_MK="KernelSU/kernel/kbuild-config/cflags.mk"
+            if [ -f "$CFLAGS_MK" ] && grep -qF 'CFLAGS_core/init.o += -g0' "$CFLAGS_MK" \
+              && ! grep -qF 'CFLAGS_core/init.o += $(DEBUG_CFLAGS)' "$CFLAGS_MK"; then
+              sed -i '/^endif # CONFIG_KSU_DEBUG$/a CFLAGS_core/init.o += $(DEBUG_CFLAGS)' "$CFLAGS_MK"
+              echo "已为 SukiSU-Nova unity 对象恢复内核 DWARF 调试信息"
+            fi
           fi
 
           # SukiSU-Nova main 分支把 KSU_SUSFS 的 Kconfig 默认值设为 y；未集成 SUSFS
