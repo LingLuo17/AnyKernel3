@@ -617,7 +617,6 @@ jobs:
               echo "SUS_VER=未集成" >> $GITHUB_ENV
               echo "HOOK_TYPE=无" >> $GITHUB_ENV
               echo "NOMOUNT_STATUS=未开启" >> $GITHUB_ENV
-              echo "BRANCH_INFO=-" >> $GITHUB_ENV
               echo "RELEASE_NAME=GKI Kernel: 纯净版（无 KernelSU / SUSFS）" >> $GITHUB_ENV
               echo "RELEASE_HEADER=**纯净 GKI 内核**（未集成 KernelSU / SUSFS）" >> $GITHUB_ENV
               ;;
@@ -674,7 +673,6 @@ jobs:
             *) echo "错误: 未知变体" >&2; exit 1 ;;
           esac
           echo "KSU_BRANCH=$BRANCH" >> $GITHUB_ENV
-          echo "BRANCH_INFO=$BRANCH" >> $GITHUB_ENV
 
       # ==================== 获取 KernelSU 提交信息 ====================
       # 获取当前使用的 KernelSU 版本的 Git 提交信息
@@ -692,7 +690,6 @@ jobs:
             if [ "$CUSTOM_ENABLED" = "true" ] && [ -n "$CUSTOM_COMMIT" ]; then
               KSU_REF="$CUSTOM_COMMIT"
               KSU_URL="$REPO_URL2/commit/$CUSTOM_COMMIT"
-              echo "BRANCH_INFO=custom" >> $GITHUB_ENV
             fi
           fi
 
@@ -705,7 +702,6 @@ jobs:
             if [ -n "$COMMIT_HASH" ]; then
               KSU_REF=$COMMIT_HASH
               KSU_URL="$REPO_URL2/releases/tag/$CHANNEL_TAG"
-              echo "BRANCH_INFO=release/${CHANNEL_TAG}" >> $GITHUB_ENV
             fi
           fi
 
@@ -815,7 +811,6 @@ jobs:
           |:---|:---|
           | KernelSU 变体 | $KSU_NAME |
           | KernelSU 版本 | $KSU_VER |
-          | KernelSU 分支 | $BRANCH_INFO |
           | SUSFS | $SUS_VER |
           | Hook 类型 | $HOOK_TYPE |
           | LTO | thin |
