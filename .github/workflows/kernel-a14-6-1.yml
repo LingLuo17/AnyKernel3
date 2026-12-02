@@ -240,6 +240,8 @@ jobs:
             os_patch_level: "2026-06"
           - sub_level: "176"
             os_patch_level: "2026-09"
+          - sub_level: "182"
+            os_patch_level: "2026-12"
           - sub_level: "X"
             os_patch_level: "lts"
             display_sub: "193"
