@@ -1695,6 +1695,38 @@ jobs:
           CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
           CONFIG_KSU_SUSFS_SUS_MAP=y
           EOF
+      # ABI 守卫：关闭会改动 task_struct 布局 / 导出符号 CRC 的配置项。
+      # 官方 vendor_dlkm 里的模块（display / touch / 电源等）在 CONFIG_MODVERSIONS
+      # 下按符号 CRC 校验，任一项被补丁改动就会 "disagrees about version of symbol"
+      # 加载失败，最终卡第一屏。必须在「备份基准 defconfig」之后执行，
+      # 改动才会被 diff 进 kleaf 的 fragment。
+      - name: ABI 守卫（关闭破坏 KMI 的配置项）
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          abi_off() {
+            cfg="$1"
+            if grep -RqsE "^[[:space:]]*(menu)?config[[:space:]]+${cfg}([[:space:]]|$)" \
+                 common KernelSU 2>/dev/null; then
+              sed -i "/^CONFIG_${cfg}=/d" "$DEFCONFIG"
+              sed -i "/^# CONFIG_${cfg} is not set$/d" "$DEFCONFIG"
+              # 写 =n 而不是注释行：fragment 由 diff 的 '>' 行生成，注释会被丢弃
+              echo "CONFIG_${cfg}=n" >> "$DEFCONFIG"
+              echo "ABI 守卫: CONFIG_${cfg}=n"
+            else
+              echo "ABI 守卫: 源码未声明 CONFIG_${cfg}，跳过"
+            fi
+          }
+          # SCHED_BORE 往 task_struct 加字段并改动 sched_fork
+          abi_off SCHED_BORE
+          # BBG 在 LSM 链里插入新的 security hook
+          abi_off BBG
+          # SUSFS 改写 VFS 路径解析与 mmap 行为
+          abi_off KSU_SUSFS_SUS_MOUNT
+          abi_off KSU_SUSFS_SUS_MAP
+          # BBG 关闭后同步把 baseband_guard 从 LSM 列表移除，避免加载期告警
+          sed -i 's/baseband_guard,//g' "$DEFCONFIG"
+          echo "=== ABI 守卫完成，DEFCONFIG 末尾配置 ==="
+          tail -n 15 "$DEFCONFIG"
 
       - name: 配置内核名称
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -1858,6 +1890,7 @@ jobs:
                   FRAG_FLAG="--defconfig_fragment=//common:arch/arm64/configs/ksu.fragment"
                 fi
                 LTO_FLAG="--lto=thin"
+                LTO_FLAG="--lto=none"
                 # 6.12 及更新的 GKI 在 bazel 下固定 none
                 KVER_NUM="${{ inputs.kernel_version }}"
                 if [ "$(printf '%s\n' "6.12" "$KVER_NUM" | sort -V | head -1)" = "6.12" ]; then
