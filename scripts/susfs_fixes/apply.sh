@@ -325,11 +325,108 @@ if [[ "$ANDROID_VERSION" == "android16" && "$KERNEL_VERSION" == "6.12" ]]; then
   normalize_exec_include_hunk
 fi
 
+# 5.10.275+ / 5.15.226+ LTS 在 vfs_statx() 的 vfs_getattr() 后新增了
+# `if (error) goto out_path;`，导致 SUSFS 主补丁中 vfs_statx() 的整段 hunk
+# 上下文失配被拒，进而让前一个 hunk 声明的 `fname` 触发 -Werror,-Wunused-variable，
+# 同时丢失 ksu_handle_stat 与 SUS_KSTAT 逻辑。按源码实际内容补齐该上下文行并重算 hunk 行数。
+normalize_stat_vfs_statx_hunk() {
+  python3 - "$SUSFS_PATCH" <<'PYEOF'
+import re
+import sys
+
+patch_path = sys.argv[1]
+try:
+    src = open("fs/stat.c", encoding="utf-8", errors="surrogateescape").read()
+except OSError:
+    raise SystemExit(0)
+
+m_src = re.search(
+    r"\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n"
+    r"((?:[ \t]*\n|\tif \(error\)\n\t\tgoto [A-Za-z0-9_]+;\n)+)"
+    r"\tstat->mnt_id = real_mount\(path\.mnt\)->mnt_id;\n",
+    src,
+)
+if not m_src or "if (error)" not in m_src.group(1):
+    print("fs/stat.c vfs_statx 不含 vfs_getattr 错误早退，补丁无需归一化")
+    raise SystemExit(0)
+
+ctx_lines = [" " + l for l in m_src.group(1).splitlines()]
+
+with open(patch_path, encoding="utf-8", errors="surrogateescape") as f:
+    lines = f.read().splitlines()
+
+hdr = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+out = []
+cur_file = None
+updated = 0
+i = 0
+
+while i < len(lines):
+    line = lines[i]
+    if line.startswith("+++ b/"):
+        cur_file = line[6:].split("\t")[0].strip()
+        out.append(line)
+        i += 1
+        continue
+
+    m = hdr.match(line)
+    if not m:
+        out.append(line)
+        i += 1
+        continue
+
+    j = i + 1
+    body = []
+    while j < len(lines) and not lines[j].startswith(("@@", "diff --git")):
+        body.append(lines[j])
+        j += 1
+
+    if cur_file == "fs/stat.c":
+        getattr_idx = next(
+            (k for k, l in enumerate(body)
+             if l == " \terror = vfs_getattr(&path, stat, request_mask, flags);"),
+            None,
+        )
+        mnt_idx = next(
+            (k for k, l in enumerate(body)
+             if l == " \tstat->mnt_id = real_mount(path.mnt)->mnt_id;"),
+            None,
+        )
+        if getattr_idx is not None and mnt_idx is not None and getattr_idx < mnt_idx:
+            between = body[getattr_idx + 1 : mnt_idx]
+            if not any(l[:1] == " " and "if (error)" in l for l in between):
+                k = getattr_idx + 1
+                while k < mnt_idx and body[k][:1] == " " and body[k][1:].strip() == "":
+                    k += 1
+                new_body = body[: getattr_idx + 1] + ctx_lines + body[k:]
+                old_cnt = sum(1 for l in new_body if l[:1] in (" ", "-"))
+                new_cnt = sum(1 for l in new_body if l[:1] in (" ", "+"))
+                tail = line[m.end() :]
+                line = "@@ -%s,%d +%s,%d @@%s" % (m.group(1), old_cnt, m.group(3), new_cnt, tail)
+                body = new_body
+                updated += 1
+
+    out.append(line)
+    out.extend(body)
+    i = j
+
+if updated:
+    with open(patch_path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    print("fs/stat.c vfs_statx 补丁上下文已归一化（补入 %d 行 vfs_getattr 错误检查上下文）" % len(ctx_lines))
+else:
+    print("fs/stat.c vfs_statx 补丁上下文无需归一化")
+PYEOF
+}
+
 # 上游 rebase 到 5.15.211 后，susfs_def.h 的插入 hunk 把 trace/hooks 头文件
 # 当成了上下文：5.15.74~194 源码没有这些行，hunk 会整段被拒，最终因
 # SUSFS_IS_INODE_* 隐式声明在 clang -Werror 处中断。按源码实际内容归一化补丁副本。
 echo "归一化 SUSFS 头文件上下文"
 python3 "$SCRIPT_DIR/normalize_trace_ctx.py" "$SUSFS_PATCH"
+
+echo "归一化 fs/stat.c vfs_statx 上下文"
+normalize_stat_vfs_statx_hunk
 
 patch -p1 < "$SUSFS_PATCH" || true
 
