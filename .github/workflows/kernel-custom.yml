@@ -66,6 +66,9 @@ on:
           - "237 (2025-06)"
           - "240 (2025-09)"
           - "246 (2025-12)"
+          - "252 (2026-04)"
+          - "257 (2026-07)"
+          - "269 (2026-10)"
           - "lts (5.10.276)"
 
       sub_level_a13_5_10:
@@ -159,6 +162,10 @@ on:
           - "185 (2025-07)"
           - "189 (2025-09)"
           - "194 (2025-12)"
+          - "197 (2026-03)"
+          - "206 (2026-06)"
+          - "211 (2026-09)"
+          - "223 (2026-12)"
           - "lts (5.15.227)"
 
       sub_level_a14_5_15:
@@ -242,6 +249,9 @@ on:
         default: "auto (自动匹配最新安全补丁级别)"
         options:
           - "auto (自动匹配最新安全补丁级别)"
+          - "30 (2024-07)"
+          - "30 (2024-08)"
+          - "46 (2024-09)"
           - "50 (2024-10)"
           - "56 (2024-11)"
           - "57 (2024-12)"
@@ -403,6 +413,7 @@ jobs:
     outputs:
       android_version: ${{ steps.resolve.outputs.android_version }}
       sub_level: ${{ steps.resolve.outputs.sub_level }}
+      display_sub: ${{ steps.resolve.outputs.display_sub }}
       kernel_full: ${{ steps.resolve.outputs.kernel_full }}
       os_patch_level: ${{ steps.resolve.outputs.os_patch_level }}
     steps:
@@ -536,9 +547,11 @@ jobs:
               patch_level = latest.get("date", "")
               sub_level = kernel_full.rsplit(".", 1)[-1]
 
+          display_sub = kernel_full.rsplit(".", 1)[-1] if sub_level == "X" else ""
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"android_version={android_version}\n")
               output.write(f"sub_level={sub_level}\n")
+              output.write(f"display_sub={display_sub}\n")
               output.write(f"kernel_full={kernel_full}\n")
               output.write(f"os_patch_level={patch_level}\n")
 
@@ -556,6 +569,7 @@ jobs:
       android_version: ${{ needs.resolve-version.outputs.android_version }}
       kernel_version: ${{ inputs.kernel_version }}
       sub_level: ${{ needs.resolve-version.outputs.sub_level }}
+      display_sub: ${{ needs.resolve-version.outputs.display_sub }}
       os_patch_level: ${{ needs.resolve-version.outputs.os_patch_level }}
       revision: "r1"
       ksu_variant: ${{ inputs.kernelsu_variant }}
@@ -575,7 +589,7 @@ jobs:
       use_nomount: ${{ inputs.use_nomount || false }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       supp_op: ${{ inputs.supp_op || false }}
-      enable_susfs: ${{ inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU' }}
+      enable_susfs: ${{ inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU' && inputs.kernel_version != '6.18' }}
       ksu_mode: ${{ inputs.ksu_mode }}
       droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
       droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}

@@ -129,14 +129,18 @@ def sync_matrix_file(data: dict, wf_path: Path) -> tuple[bool, list[str], list[s
         if m and m.group(1) != "lts":
             existing_dates.add(m.group(1))
     max_date = max(existing_dates) if existing_dates else ""
+    has_revision = any("revision:" in "".join(it) for it in old_items)
 
     new_items = []
     for entry in sorted(data.get("entries", []), key=lambda e: e["date"]):
         if entry["date"] <= max_date or entry["date"] in existing_dates:
             continue
         sub = entry["kernel"].rsplit(".", 1)[-1]
-        new_items.append([f"{ITEM_PREFIX}- sub_level: \"{sub}\"\n",
-                          f"{FIELD_INDENT}os_patch_level: \"{entry['date']}\"\n"])
+        item = [f"{ITEM_PREFIX}- sub_level: \"{sub}\"\n",
+                f"{FIELD_INDENT}os_patch_level: \"{entry['date']}\"\n"]
+        if has_revision:
+            item.append(f"{FIELD_INDENT}revision: \"r1\"\n")
+        new_items.append(item)
 
     if not new_items:
         return False, [], []
