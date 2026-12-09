@@ -57,7 +57,7 @@ on:
           - "上传全部"
         default: "仅上传 AnyKernel3.zip"
       ksu_mode:
-        description: "KernelSU / SUSFS 模式（android17-6.18 的 SUSFS 固定禁用）"
+        description: "KernelSU / SUSFS 模式"
         required: true
         type: choice
         options:
@@ -218,7 +218,7 @@ jobs:
       use_nomount: ${{ inputs.use_nomount || false }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       supp_op: false
-      enable_susfs: false
+      enable_susfs: ${{ inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU' }}
       ksu_mode: ${{ inputs.ksu_mode }}
       droidspaces: ${{ inputs.droidspaces || 'off' }}
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync || false }}

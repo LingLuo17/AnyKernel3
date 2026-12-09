@@ -833,6 +833,8 @@ if [[ -f fs/proc/task_mmu.c.rej ]] \
       | grep -qF 'SUSFS_IS_INODE_SUS_MAP'; then
     echo "为 show_smaps_rollup 手工补入 SUS_MAP 跳过逻辑（6.12.69+ 上下文漂移）"
     python3 - <<'PYEOF'
+import re
+
 p = "fs/proc/task_mmu.c"
 s = open(p, encoding="utf-8", errors="surrogateescape").read()
 start = s.find("static int show_smaps_rollup(struct seq_file *m, void *v)")
@@ -841,25 +843,26 @@ if start < 0 or end < 0:
     print("::error::fs/proc/task_mmu.c: 未找到 show_smaps_rollup")
     raise SystemExit(1)
 body = s[start:end]
-needle = "\tdo {\n\t\tsmap_gather_stats(vma, &mss, 0);\n"
-insert = (
-    "\tdo {\n"
-    "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
-    "\t\t/* SUS_MAP 标记的 VMA 整体跳过，避免 rollup 中泄露 */\n"
-    "\t\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {\n"
-    "\t\t\tlast_vma_end = vma->vm_end;\n"
-    "\t\t\tcontinue;\n"
-    "\t\t}\n"
-    "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
-    "\t\tsmap_gather_stats(vma, &mss, 0);\n"
-)
+matches = list(re.finditer(r"\tdo \{\n(\t\tsmap_gather_stats\([^;\n]+\);\n)", body))
 if "SUSFS_IS_INODE_SUS_MAP" in body:
     print("show_smaps_rollup 已含 SUS_MAP 检查，跳过")
-elif body.count(needle) != 1:
+elif len(matches) != 1:
     print("::error::show_smaps_rollup 循环入口形态不是预期，跳过")
     raise SystemExit(1)
 else:
-    s = s[:start] + body.replace(needle, insert, 1) + s[end:]
+    m = matches[0]
+    insert = (
+        "\tdo {\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "\t\t/* SUS_MAP 标记的 VMA 整体跳过，避免 rollup 中泄露 */\n"
+        "\t\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {\n"
+        "\t\t\tlast_vma_end = vma->vm_end;\n"
+        "\t\t\tcontinue;\n"
+        "\t\t}\n"
+        "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        + m.group(1)
+    )
+    s = s[:start] + body[:m.start()] + insert + body[m.end():] + s[end:]
     open(p, "w", encoding="utf-8", errors="surrogateescape").write(s)
     print("show_smaps_rollup: 已补入 SUS_MAP 跳过逻辑")
 PYEOF
