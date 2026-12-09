@@ -96,7 +96,31 @@ LZ4LIB_API int LZ4_compress_HC_destSize(void *stateHC, const char *src,
  *  Streaming Compression
  *  Bufferless synchronous API
  **************************************/
+#ifdef __GENKSYMS__
+#define LZ4HC_DICTIONARY_LOGSIZE 16
+#define LZ4HC_MAXD (1 << LZ4HC_DICTIONARY_LOGSIZE)
+#define LZ4HC_HASH_LOG (LZ4HC_DICTIONARY_LOGSIZE - 1)
+#define LZ4HC_HASHTABLESIZE (1 << LZ4HC_HASH_LOG)
+#define LZ4_STREAMHCSIZE 262192
+#define LZ4_STREAMHCSIZE_SIZET (262192 / sizeof(size_t))
+typedef struct {
+	unsigned int hashTable[LZ4HC_HASHTABLESIZE];
+	unsigned short chainTable[LZ4HC_MAXD];
+	const unsigned char *end;
+	const unsigned char *base;
+	const unsigned char *dictBase;
+	unsigned int dictLimit;
+	unsigned int lowLimit;
+	unsigned int nextToUpdate;
+	unsigned int compressionLevel;
+} LZ4HC_CCtx_internal;
+typedef union {
+	size_t table[LZ4_STREAMHCSIZE_SIZET];
+	LZ4HC_CCtx_internal internal_donotuse;
+} LZ4_streamHC_t;
+#else
 typedef union LZ4_streamHC_u LZ4_streamHC_t; /* incomplete type (defined later) */
+#endif
 
 /*! LZ4_createStreamHC() and LZ4_freeStreamHC() :
  *  These functions create and release memory for LZ4 HC streaming state.
@@ -219,17 +243,21 @@ LZ4_attach_HC_dictionary(LZ4_streamHC_t *working_stream,
  * Even then, only do so in the context of static linking, as definitions may change between versions.
  ********************************************************************/
 
+#ifndef __GENKSYMS__
 #define LZ4HC_DICTIONARY_LOGSIZE 16
 #define LZ4HC_MAXD (1 << LZ4HC_DICTIONARY_LOGSIZE)
-#define LZ4HC_MAXD_MASK (LZ4HC_MAXD - 1)
-
 #define LZ4HC_HASH_LOG 15
 #define LZ4HC_HASHTABLESIZE (1 << LZ4HC_HASH_LOG)
+#endif
+#define LZ4HC_MAXD_MASK (LZ4HC_MAXD - 1)
 #define LZ4HC_HASH_MASK (LZ4HC_HASHTABLESIZE - 1)
 
 /* Never ever use these definitions directly !
  * Declare or allocate an LZ4_streamHC_t instead.
 **/
+#define LZ4_STREAMHC_MINSIZE                                                   \
+	262200 /* static size, for inter-version compatibility */
+#ifndef __GENKSYMS__
 typedef struct LZ4HC_CCtx_internal LZ4HC_CCtx_internal;
 struct LZ4HC_CCtx_internal {
 	LZ4_u32 hashTable[LZ4HC_HASHTABLESIZE];
@@ -247,12 +275,11 @@ struct LZ4HC_CCtx_internal {
 	const LZ4HC_CCtx_internal *dictCtx;
 };
 
-#define LZ4_STREAMHC_MINSIZE                                                   \
-	262200 /* static size, for inter-version compatibility */
 union LZ4_streamHC_u {
 	char minStateSize[LZ4_STREAMHC_MINSIZE];
 	LZ4HC_CCtx_internal internal_donotuse;
 }; /* previously typedef'd to LZ4_streamHC_t */
+#endif
 
 /* LZ4_streamHC_t :
  * This structure allows static allocation of LZ4 HC streaming state.

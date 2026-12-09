@@ -72,6 +72,7 @@ extern "C" {
 #include <linux/compiler.h>
 #include <linux/export.h>
 #include <linux/string.h>
+#include <linux/types.h>
 
 #include "lz4armv8/lz4accel.h"
 
@@ -87,7 +88,9 @@ extern "C" {
 *  Control library symbols visibility.
 */
 #ifndef LZ4LIB_VISIBILITY
-#if defined(__GNUC__) && (__GNUC__ >= 4)
+#if defined(__KERNEL__) || defined(__GENKSYMS__)
+#define LZ4LIB_VISIBILITY
+#elif defined(__GNUC__) && (__GNUC__ >= 4)
 #define LZ4LIB_VISIBILITY __attribute__((visibility("default")))
 #else
 #define LZ4LIB_VISIBILITY
@@ -356,7 +359,25 @@ LZ4LIB_API int LZ4_decompress_safe_partial(const char *src, char *dst,
 /*-*********************************************
 *  Streaming Compression Functions
 ***********************************************/
+#ifdef __GENKSYMS__
+#define LZ4_HASHLOG (LZ4_MEMORY_USAGE - 2)
+#define LZ4_HASH_SIZE_U32 (1 << LZ4_HASHLOG)
+#define LZ4_STREAMSIZE_U64 ((1 << (LZ4_MEMORY_USAGE - 3)) + 4)
+typedef struct {
+	uint32_t hashTable[LZ4_HASH_SIZE_U32];
+	uint32_t currentOffset;
+	uint32_t initCheck;
+	const uint8_t *dictionary;
+	uint8_t *bufferStart;
+	uint32_t dictSize;
+} LZ4_stream_t_internal;
+typedef union {
+	unsigned long long table[LZ4_STREAMSIZE_U64];
+	LZ4_stream_t_internal internal_donotuse;
+} LZ4_stream_t;
+#else
 typedef union LZ4_stream_u LZ4_stream_t; /* incomplete type (defined later) */
+#endif
 
 /*!
  Note about RC_INVOKED
@@ -504,7 +525,21 @@ LZ4LIB_API int LZ4_saveDict(LZ4_stream_t *streamPtr, char *safeBuffer,
 *  Streaming Decompression Functions
 *  Bufferless synchronous API
 ************************************************/
+#ifdef __GENKSYMS__
+#define LZ4_STREAMDECODESIZE_U64 4
+typedef struct {
+	const uint8_t *externalDict;
+	size_t extDictSize;
+	const uint8_t *prefixEnd;
+	size_t prefixSize;
+} LZ4_streamDecode_t_internal;
+typedef union {
+	unsigned long long table[LZ4_STREAMDECODESIZE_U64];
+	LZ4_streamDecode_t_internal internal_donotuse;
+} LZ4_streamDecode_t;
+#else
 typedef union LZ4_streamDecode_u LZ4_streamDecode_t; /* tracking context */
+#endif
 
 /*! LZ4_createStreamDecode() and LZ4_freeStreamDecode() :
  *  creation / destruction of streaming decompression tracking context.
@@ -762,10 +797,12 @@ int LZ4_compress_destSize_extState(void *state, const char *src, char *dst,
  * They are only exposed to allow static allocation of `LZ4_stream_t` and `LZ4_streamDecode_t`.
  * Accessing members will expose user code to API and/or ABI break in future versions of the library.
  **************************************************************/
+#ifndef __GENKSYMS__
 #define LZ4_HASHLOG (LZ4_MEMORY_USAGE - 2)
-#define LZ4_HASHTABLESIZE (1 << LZ4_MEMORY_USAGE)
 #define LZ4_HASH_SIZE_U32                                                      \
 	(1 << LZ4_HASHLOG) /* required as macro for static allocation */
+#endif
+#define LZ4_HASHTABLESIZE (1 << LZ4_MEMORY_USAGE)
 
 #include <linux/types.h>
 #include <linux/limits.h>
@@ -780,6 +817,10 @@ typedef uint32_t LZ4_u32;
  *  If you need static allocation, declare or allocate an LZ4_stream_t object.
 **/
 
+#define LZ4_STREAM_MINSIZE                                                     \
+	((1UL << (LZ4_MEMORY_USAGE)) +                                         \
+	 32) /* static size, for inter-version compatibility */
+#ifndef __GENKSYMS__
 typedef struct LZ4_stream_t_internal LZ4_stream_t_internal;
 struct LZ4_stream_t_internal {
 	LZ4_u32 hashTable[LZ4_HASH_SIZE_U32];
@@ -791,13 +832,11 @@ struct LZ4_stream_t_internal {
 	/* Implicit padding to ensure structure is aligned */
 };
 
-#define LZ4_STREAM_MINSIZE                                                     \
-	((1UL << (LZ4_MEMORY_USAGE)) +                                         \
-	 32) /* static size, for inter-version compatibility */
 union LZ4_stream_u {
 	char minStateSize[LZ4_STREAM_MINSIZE];
 	LZ4_stream_t_internal internal_donotuse;
 }; /* previously typedef'd to LZ4_stream_t */
+#endif
 
 /*! LZ4_initStream() : v1.9.0+
  *  An LZ4_stream_t structure must be initialized at least once.
@@ -820,6 +859,8 @@ LZ4LIB_API LZ4_stream_t *LZ4_initStream(void *stateBuffer, size_t size);
  *  These definitions are not API/ABI safe, and may change in future versions.
  *  If you need static allocation, declare or allocate an LZ4_streamDecode_t object.
 **/
+#define LZ4_STREAMDECODE_MINSIZE 32
+#ifndef __GENKSYMS__
 typedef struct {
 	const LZ4_byte *externalDict;
 	const LZ4_byte *prefixEnd;
@@ -827,11 +868,11 @@ typedef struct {
 	size_t prefixSize;
 } LZ4_streamDecode_t_internal;
 
-#define LZ4_STREAMDECODE_MINSIZE 32
 union LZ4_streamDecode_u {
 	char minStateSize[LZ4_STREAMDECODE_MINSIZE];
 	LZ4_streamDecode_t_internal internal_donotuse;
 }; /* previously typedef'd to LZ4_streamDecode_t */
+#endif
 
 /*-************************************
 *  Obsolete Functions
