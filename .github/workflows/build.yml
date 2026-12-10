@@ -1612,11 +1612,21 @@ jobs:
 
             # builtin unity 构建在非 debug 配置下强制 -g0；内核启用 gendwarfksyms 时
             # core/init.o 必须仍有 DWARF，否则在 drivers/kernelsu 处中断编译。
+            # 同时 cflags.mk 在 Clang 19+ 会追加 -std=gnu23/-std=gnu2y，使 C23 原生 bool
+            # 与内核其余 -std=gnu11 对象的 typedef _Bool bool 在 BTF 去重时无法合并，
+            # 触发 6.18 resolve_btfids --fatal_warnings 失败；移除 gnu17/gnu23/gnu2y
+            # 保持与内核一致的 gnu11 即可消除重复 BTF ID。
             CFLAGS_MK="KernelSU/kernel/kbuild-config/cflags.mk"
-            if [ -f "$CFLAGS_MK" ] && grep -qF 'CFLAGS_core/init.o += -g0' "$CFLAGS_MK" \
-              && ! grep -qF 'CFLAGS_core/init.o += $(DEBUG_CFLAGS)' "$CFLAGS_MK"; then
-              sed -i '/^endif # CONFIG_KSU_DEBUG$/a CFLAGS_core/init.o += $(DEBUG_CFLAGS)' "$CFLAGS_MK"
-              echo "已为 SukiSU-Nova unity 对象恢复内核 DWARF 调试信息"
+            if [ -f "$CFLAGS_MK" ]; then
+              if grep -qF 'CFLAGS_core/init.o += -g0' "$CFLAGS_MK" \
+                && ! grep -qF 'CFLAGS_core/init.o += $(DEBUG_CFLAGS)' "$CFLAGS_MK"; then
+                sed -i '/^endif # CONFIG_KSU_DEBUG$/a CFLAGS_core/init.o += $(DEBUG_CFLAGS)' "$CFLAGS_MK"
+                echo "已为 SukiSU-Nova unity 对象恢复内核 DWARF 调试信息"
+              fi
+              if grep -qE '^[[:space:]]*CFLAGS_core/init\.o[[:space:]]*\+=[[:space:]]*\$\(call cc-option,[[:space:]]*-std=gnu(17|2[3xy])\)' "$CFLAGS_MK"; then
+                sed -i -E '/^[[:space:]]*CFLAGS_core\/init\.o[[:space:]]*\+=[[:space:]]*\$\(call cc-option,[[:space:]]*-std=gnu(17|2[3xy])\)/d' "$CFLAGS_MK"
+                echo "已将 SukiSU-Nova unity 对象 C 标准限制为 gnu11（避免 C23 bool 触发 BTF 重复类型 ID）"
+              fi
             fi
           fi
 
