@@ -244,7 +244,7 @@ jobs:
             os_patch_level: "2026-12"
           - sub_level: "X"
             os_patch_level: "lts"
-            display_sub: "193"
+            display_sub: "194"
     uses: ./.github/workflows/build.yml
     secrets: inherit
     with:
