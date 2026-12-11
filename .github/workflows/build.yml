@@ -1151,20 +1151,16 @@ jobs:
         if: inputs.use_zram
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
-          # 6.12 及以上暂无上游 ZRAM 补丁源，选择该功能时明确失败。
-          case "${{ inputs.kernel_version }}" in
-            6.12|6.18)
-              echo "::error::内核 ${{ inputs.kernel_version }} 暂无 ZRAM 补丁源，无法启用 ZRAM 功能"
-              exit 1
-              ;;
-          esac
           # 前置检查：所有补丁资源必须存在，避免修改到一半再失败
-          # 版本补丁来源：SukiSU_patch/other/zram/zram_patch/<ver>
+          # 版本补丁来源：优先仓库自带 zram/<ver>，回退 SukiSU_patch/other/zram/zram_patch/<ver>
           pick_zram_patch() {
             local name="$1"
-            local path="$SUKISU_PATCHES/other/zram/zram_patch/${{ inputs.kernel_version }}/$name"
-            if [ -f "$path" ]; then
-              echo "$path"
+            local local_path="$ZZH_PATCHES/zram/${{ inputs.kernel_version }}/$name"
+            local upstream_path="$SUKISU_PATCHES/other/zram/zram_patch/${{ inputs.kernel_version }}/$name"
+            if [ -f "$local_path" ]; then
+              echo "$local_path"
+            elif [ -f "$upstream_path" ]; then
+              echo "$upstream_path"
             else
               echo ""
             fi
@@ -1172,14 +1168,21 @@ jobs:
           LZ4KD_PATCH=$(pick_zram_patch lz4kd.patch)
           LZ4K_OPLUS_PATCH=$(pick_zram_patch lz4k_oplus.patch)
 
+          IS_MODERN_ZRAM=false
+          case "${{ inputs.kernel_version }}" in
+            6.12|6.18) IS_MODERN_ZRAM=true ;;
+          esac
+
           MISSING=""
-          [ -d "$ZZH_PATCHES/zram/lz4" ] || MISSING="$MISSING zram/lz4"
-          [ -f "$ZZH_PATCHES/zram/apply_lz4_neon.sh" ] || MISSING="$MISSING zram/apply_lz4_neon.sh"
-          [ -d "$ZZH_PATCHES/zram/include/linux" ] || MISSING="$MISSING zram/include/linux"
+          if [ "$IS_MODERN_ZRAM" != "true" ]; then
+            [ -d "$ZZH_PATCHES/zram/lz4" ] || MISSING="$MISSING zram/lz4"
+            [ -f "$ZZH_PATCHES/zram/apply_lz4_neon.sh" ] || MISSING="$MISSING zram/apply_lz4_neon.sh"
+            [ -d "$ZZH_PATCHES/zram/include/linux" ] || MISSING="$MISSING zram/include/linux"
+          fi
           [ -d "$SUKISU_PATCHES/other/zram/lz4k" ] || MISSING="$MISSING SukiSU_patch/other/zram/lz4k"
           [ -d "$SUKISU_PATCHES/other/zram/lz4k_oplus" ] || MISSING="$MISSING SukiSU_patch/other/zram/lz4k_oplus"
-          [ -n "$LZ4KD_PATCH" ] || MISSING="$MISSING SukiSU_patch/other/zram/zram_patch/${{ inputs.kernel_version }}/lz4kd.patch"
-          [ -n "$LZ4K_OPLUS_PATCH" ] || MISSING="$MISSING SukiSU_patch/other/zram/zram_patch/${{ inputs.kernel_version }}/lz4k_oplus.patch"
+          [ -n "$LZ4KD_PATCH" ] || MISSING="$MISSING zram/${{ inputs.kernel_version }}/lz4kd.patch"
+          [ -n "$LZ4K_OPLUS_PATCH" ] || MISSING="$MISSING zram/${{ inputs.kernel_version }}/lz4k_oplus.patch"
           if [ -n "$MISSING" ]; then
             echo "::error::缺少 ZRAM 补丁资源:$MISSING"
             exit 1
@@ -1190,23 +1193,44 @@ jobs:
             exit 1
           }
 
-          echo "升级 LZ4..."
-          rm -f lib/lz4/lz4_compress.c lib/lz4/lz4_decompress.c lib/lz4/lz4defs.h lib/lz4/lz4hc_compress.c
+          if [ "$IS_MODERN_ZRAM" != "true" ]; then
+            echo "升级 LZ4..."
+            rm -f lib/lz4/lz4_compress.c lib/lz4/lz4_decompress.c lib/lz4/lz4defs.h lib/lz4/lz4hc_compress.c
 
-          cp -r $ZZH_PATCHES/zram/lz4/* ./lib/lz4/
-          cp -r $ZZH_PATCHES/zram/include/linux/* ./include/linux/
-          if ! bash $ZZH_PATCHES/zram/apply_lz4_neon.sh; then
-            zram_step_fail "apply_lz4_neon.sh 执行失败"
-          fi
+            cp -r $ZZH_PATCHES/zram/lz4/* ./lib/lz4/
+            cp -r $ZZH_PATCHES/zram/include/linux/* ./include/linux/
+            if ! bash $ZZH_PATCHES/zram/apply_lz4_neon.sh; then
+              zram_step_fail "apply_lz4_neon.sh 执行失败"
+            fi
 
-          if [ -f "fs/f2fs/Makefile" ] && ! grep -qF "f2fs-\$(CONFIG_F2FS_IOSTAT) += iostat.o" "fs/f2fs/Makefile"; then
-            echo "f2fs-\$(CONFIG_F2FS_IOSTAT) += iostat.o" >> "fs/f2fs/Makefile"
+            if [ -f "fs/f2fs/Makefile" ] && ! grep -qF "f2fs-\$(CONFIG_F2FS_IOSTAT) += iostat.o" "fs/f2fs/Makefile"; then
+              echo "f2fs-\$(CONFIG_F2FS_IOSTAT) += iostat.o" >> "fs/f2fs/Makefile"
+            fi
+          else
+            # 6.12/6.18 启用 CONFIG_GENDWARFKSYMS 且 qcom/mtk/pixel 依赖流式 LZ4_* 符号，
+            # 保留原生 lib/lz4 与 include/linux/lz4.h 以确保 DWARF KMI CRC 与 erofs 不受影响。
+            echo "6.12/6.18 保留原生 lib/lz4（保护 gendwarfksyms KMI），集成 ZRAM 直连压缩后端..."
           fi
 
           cp -r $SUKISU_PATCHES/other/zram/lz4k/include/linux/* ./include/linux/
           cp -r $SUKISU_PATCHES/other/zram/lz4k/lib/* ./lib/
-          cp -r $SUKISU_PATCHES/other/zram/lz4k/crypto/* ./crypto/
+          if [ "$IS_MODERN_ZRAM" != "true" ]; then
+            cp -r $SUKISU_PATCHES/other/zram/lz4k/crypto/* ./crypto/
+          fi
           cp -r $SUKISU_PATCHES/other/zram/lz4k_oplus ./lib/
+
+          if [ "$IS_MODERN_ZRAM" = "true" ]; then
+            # 6.12/6.18 启用 -Werror=missing-prototypes，修复上游 lz4k/lz4kd 内部函数缺失 static。
+            sed -i 's/^inline unsigned encode_state_bytes_min(void)/static inline unsigned encode_state_bytes_min(void)/' lib/lz4k/lz4k_encode.c
+            sed -i 's/^int lz4kd_encode_delta_slow(/static int lz4kd_encode_delta_slow(/' lib/lz4kd/lz4kd_encode_delta.c
+            # 6.12/6.18 由 zram backend_lz4k_oplus 直连编解码库；移除依赖已废弃
+            # CRYPTO_ALG_TYPE_COMPRESS 接口的 lz4k.o 包装层（6.18 已彻底移除该接口）。
+            cat > lib/lz4k_oplus/Makefile <<'EOF'
+          obj-$(CONFIG_LZ4K_OPLUS) += lz4k_oplus.o
+
+          lz4k_oplus-y := lz4k_compress.o lz4k_decompress.o
+          EOF
+          fi
 
           cp "$LZ4KD_PATCH" ./lz4kd.patch
           if ! patch -p1 -F 3 < lz4kd.patch; then
@@ -1216,6 +1240,16 @@ jobs:
           cp "$LZ4K_OPLUS_PATCH" ./lz4k_oplus.patch
           if ! patch -p1 -F 3 < lz4k_oplus.patch; then
             echo "::warning::lz4k_oplus.patch 应用失败，可能已应用或上下文不匹配"
+          fi
+
+          # 6.18（2026-12 / LTS 起）将 zcomp_ops 的 create_ctx/destroy_ctx 拆分为
+          # create_cctx/destroy_cctx（无状态解压可省略 dctx 以支持并发共享解压）。
+          if [ "$IS_MODERN_ZRAM" = "true" ] && grep -q 'create_cctx' drivers/block/zram/zcomp.h 2>/dev/null; then
+            sed -i 's/\.create_ctx\b/.create_cctx/g; s/\.destroy_ctx\b/.destroy_cctx/g' \
+              drivers/block/zram/backend_lz4k.c \
+              drivers/block/zram/backend_lz4kd.c \
+              drivers/block/zram/backend_lz4k_oplus.c
+            echo "已适配 zcomp_ops 拆分接口（create_cctx/destroy_cctx）"
           fi
 
       - name: 修复 6.6 WiFi/蓝牙兼容性（三星 + 小米）
@@ -1277,9 +1311,15 @@ jobs:
           CONFIG_CRYPTO_LZO=y
           CONFIG_ZRAM_DEF_COMP_LZ4KD=y
           EOF
-          fi
-
-          if [ "${{ inputs.kernel_version }}" != "6.6" ] && [ "${{ inputs.kernel_version }}" != "5.10" ]; then
+          elif [ "${{ inputs.kernel_version }}" = "6.12" ] || [ "${{ inputs.kernel_version }}" = "6.18" ]; then
+            # 6.12/6.18 的 CONFIG_ZRAM 声明了 select ZSMALLOC（6.18 起 ZSMALLOC 为无提示隐藏符号），
+            # 只需将 CONFIG_ZRAM 提升为内建即可自动将 ZSMALLOC 提升为 =y。
+            sed -i 's/CONFIG_ZRAM=m/CONFIG_ZRAM=y/g' "$CONFIG_FILE"
+            grep -q '^CONFIG_ZRAM=y$' "$CONFIG_FILE" || echo "CONFIG_ZRAM=y" >> "$CONFIG_FILE"
+          elif [ "${{ inputs.kernel_version }}" = "6.6" ]; then
+            echo "CONFIG_ZSMALLOC=y" >> "$CONFIG_FILE"
+            sed -i 's/CONFIG_ZRAM=m/CONFIG_ZRAM=y/g' "$CONFIG_FILE"
+          else
             if grep -q "CONFIG_ZSMALLOC" "$CONFIG_FILE"; then
               sed -i 's/CONFIG_ZSMALLOC=m/CONFIG_ZSMALLOC=y/g' "$CONFIG_FILE"
             else
@@ -1288,24 +1328,21 @@ jobs:
             sed -i 's/CONFIG_ZRAM=m/CONFIG_ZRAM=y/g' "$CONFIG_FILE"
           fi
 
-          if [ "${{ inputs.kernel_version }}" = "6.6" ]; then
-            echo "CONFIG_ZSMALLOC=y" >> "$CONFIG_FILE"
-            sed -i 's/CONFIG_ZRAM=m/CONFIG_ZRAM=y/g' "$CONFIG_FILE"
-          fi
-
           if [ "${{ inputs.android_version }}" = "android14" ] || [ "${{ inputs.android_version }}" = "android15" ] || [ "${{ inputs.android_version }}" = "android16" ] || [ "${{ inputs.android_version }}" = "android17" ]; then
-            if [ -f "$KERNEL_ROOT/common/modules.bzl" ]; then
-              sed -i 's/"drivers\/block\/zram\/zram\.ko",//g; s/"mm\/zsmalloc\.ko",//g' "$KERNEL_ROOT/common/modules.bzl"
-            fi
+            # 6.12 及之前 GKI 模块清单在 modules.bzl，6.18 起迁移至 bazel/modules_private.bzl
+            for MODULE_LIST in "$KERNEL_ROOT/common/modules.bzl" "$KERNEL_ROOT/common/bazel/modules_private.bzl"; do
+              [ -f "$MODULE_LIST" ] || continue
+              sed -i '/"drivers\/block\/zram\/zram\.ko",/d; /"mm\/zsmalloc\.ko",/d' "$MODULE_LIST"
+            done
           fi
 
-          if grep -q "CONFIG_ZSMALLOC=y" "$CONFIG_FILE" && grep -q "CONFIG_ZRAM=y" "$CONFIG_FILE"; then
-            # ZRAM_BACKEND_* 仅在 6.12+ 的 Kconfig 中声明；bazel 构建的 kernel_config
-            # 会校验 fragment 中每个配置项都必须存在于 Kconfig，旧版本内核带上
-            # 这些行会直接导致编译失败，因此 6.12 以下需剔除
+          if grep -q "CONFIG_ZRAM=y" "$CONFIG_FILE"; then
+            # 6.12+ 使用直连 zcomp_ops 后端（ZRAM_BACKEND_*），不启用旧 CRYPTO_LZ4K*；
+            # 6.12 以下使用旧 crypto 接口（CRYPTO_*）。bazel kernel_config 会校验
+            # fragment 中每个配置项都必须存在于 Kconfig。
             if [ "$(printf '%s\n' "6.12" "${{ inputs.kernel_version }}" | sort -V | head -1)" = "6.12" ]; then
-              cat "$ZZH_PATCHES/config/zram.config" >> "$CONFIG_FILE"
-            else
+              grep '^CONFIG_ZRAM_BACKEND_' "$ZZH_PATCHES/config/zram.config" >> "$CONFIG_FILE"
+            elif grep -q "CONFIG_ZSMALLOC=y" "$CONFIG_FILE"; then
               grep -v '^CONFIG_ZRAM_BACKEND_' "$ZZH_PATCHES/config/zram.config" >> "$CONFIG_FILE"
             fi
           fi

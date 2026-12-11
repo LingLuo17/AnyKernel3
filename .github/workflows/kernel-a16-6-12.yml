@@ -68,6 +68,11 @@ on:
         required: false
         type: boolean
         default: false
+      use_zram:
+        description: "启用 ZRAM 压缩算法"
+        required: true
+        type: boolean
+        default: false
       use_bbg:
         description: "启用 BBG 基带保护"
         required: true
@@ -115,6 +120,9 @@ on:
         required: false
         type: string
         default: ""
+      use_zram:
+        required: true
+        type: boolean
       use_bbg:
         required: true
         type: boolean
@@ -224,7 +232,7 @@ jobs:
       ksu_cert_hash: ${{ inputs.ksu_cert_hash || needs.get-ksu-manager.outputs.managerCertHash }}
       version: ${{ inputs.version || '' }}
       build_time: ${{ inputs.build_time || '' }}
-      use_zram: false
+      use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
       use_kpm: ${{ inputs.use_kpm || false }}
@@ -248,7 +256,7 @@ jobs:
       build_channel: ${{ inputs.build_channel }}
       ksu_mode: ${{ inputs.ksu_mode }}
       use_nomount: ${{ inputs.use_nomount || false }}
-      use_zram: false
+      use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
       use_rekernel: ${{ inputs.use_rekernel }}
