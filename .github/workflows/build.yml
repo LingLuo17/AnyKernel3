@@ -499,22 +499,88 @@ jobs:
           case "${{ inputs.ksu_variant }}" in
             "SukiSU-Nova")
               echo "添加 ${{ inputs.ksu_variant }}..."
-              curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s -- "$BRANCH"
-              # 内核侧 KSU 版本对齐官方最新上传 Manager 构建（30000 + main 提交数 + 996）。
-              # 上游 kernel/kbuild-config/version.mk 已按 REPO_BRANCH（默认 main）的提交数计算，
-              # 与按 main 构建的管理器天然一致，因此只需确认该提交可用，无需再改写源码。
-              if [ -n "$KSU_COMMIT" ] && [ "$BRANCH" != "main" ] && [ "$BRANCH" != "builtin" ]; then
-                echo "SukiSU-Nova 使用自定义提交（$BRANCH），跳过管理器版本对齐"
-              elif [ -n "$KSU_COMMIT" ]; then
-                if ! git -C KernelSU fetch origin "$KSU_COMMIT" 2>/dev/null; then
-                  echo "官方构建提交 $KSU_COMMIT 已存在于本地克隆，跳过 fetch"
+              SUKISU_REPO="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
+              SUKISU_API="https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU"
+              clone_sukisu() {
+                local ref="$1"
+                rm -rf KernelSU
+                if git clone --depth 1 --single-branch --no-tags --filter=blob:none --sparse \
+                    -b "$ref" "$SUKISU_REPO" KernelSU 2>/dev/null \
+                    && git -C KernelSU sparse-checkout set kernel uapi; then
+                  return 0
                 fi
-                if ! git -C KernelSU cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null; then
-                  echo "::error::官方构建提交 $KSU_COMMIT 不在 KernelSU 仓库中，无法对齐版本来源"
+                rm -rf KernelSU
+                mkdir -p KernelSU
+                git -C KernelSU init -q
+                git -C KernelSU remote add origin "$SUKISU_REPO"
+                git -C KernelSU sparse-checkout init --cone
+                git -C KernelSU sparse-checkout set kernel uapi
+                if git -C KernelSU fetch --depth 1 --no-tags --filter=blob:none origin "$ref" 2>/dev/null; then
+                  git -C KernelSU checkout -q --detach FETCH_HEAD
+                  return 0
+                fi
+                rm -rf KernelSU
+                git clone --filter=blob:none --no-checkout --no-tags "$SUKISU_REPO" KernelSU
+                git -C KernelSU sparse-checkout init --cone
+                git -C KernelSU sparse-checkout set kernel uapi
+                git -C KernelSU checkout -q --detach "$ref"
+              }
+              for attempt in 1 2 3; do
+                if clone_sukisu "$BRANCH"; then
+                  break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                  echo "::error::拉取 SukiSU-Nova ($BRANCH) 失败"
                   exit 1
                 fi
-                echo "SukiSU-Nova 内核版本由上游按 main 提交数计算（$((30000 + $(git -C KernelSU rev-list --count "$KSU_COMMIT") + 996))），与管理器 $KSU_COMMIT 一致"
+                echo "::warning::拉取 SukiSU-Nova ($BRANCH) 失败（第 $attempt/3 次），10 秒后重试..."
+                sleep 10
+              done
+
+              # 挂载到内核驱动树（等价于上游 kernel/setup.sh，避免其全量 git clone）
+              DRIVER_DIR="$KERNEL_ROOT/common/drivers"
+              ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "$KERNEL_ROOT/KernelSU/kernel")" "$DRIVER_DIR/kernelsu"
+              grep -q "obj-.*CONFIG_KSU.*kernelsu/" "$DRIVER_DIR/Makefile" || \
+                printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVER_DIR/Makefile"
+              if ! grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"; then
+                sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"
               fi
+
+              # 通过上游 API 查询提交计数与最新正式标签，避免浅克隆依赖完整历史，
+              # 同时固定进 version.mk / Kbuild，防止编译期触发 fetch --unshallow 或重复请求上游。
+              SUKISU_COUNT_REF="main"
+              if [ -n "$KSU_COMMIT" ] && [ "$BRANCH" != "main" ] && [ "$BRANCH" != "builtin" ]; then
+                echo "SukiSU-Nova 使用自定义提交（$BRANCH），跳过管理器版本对齐"
+                SUKISU_COUNT_REF="$BRANCH"
+              elif [ -n "$KSU_COMMIT" ]; then
+                SUKISU_COUNT_REF="$KSU_COMMIT"
+              fi
+              SUKISU_HDR=$(mktemp)
+              if curl -fsSL --retry 3 --retry-delay 3 --max-time 30 -G \
+                  --data-urlencode "sha=$SUKISU_COUNT_REF" --data "limit=1" \
+                  -D "$SUKISU_HDR" -o /dev/null "$SUKISU_API/commits"; then
+                SUKISU_MAIN_COMMIT_COUNT=$(tr -d '\r' < "$SUKISU_HDR" | sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | tail -n 1)
+              else
+                SUKISU_MAIN_COMMIT_COUNT=""
+              fi
+              rm -f "$SUKISU_HDR"
+              if [ -n "$KSU_COMMIT" ] && { [ "$BRANCH" = "main" ] || [ "$BRANCH" = "builtin" ]; }; then
+                if ! [[ "${SUKISU_MAIN_COMMIT_COUNT:-}" =~ ^[0-9]+$ ]]; then
+                  echo "::error::无法从 SukiSU 上游 API 验证提交 $KSU_COMMIT"
+                  exit 1
+                fi
+                echo "SukiSU-Nova 内核版本由上游按 main 提交数计算（$((30000 + SUKISU_MAIN_COMMIT_COUNT + 996))），与管理器 $KSU_COMMIT 一致"
+              fi
+              SUKISU_RELEASE_TAG=$(curl -fsSL --retry 2 --max-time 15 "$SUKISU_API/releases/latest" 2>/dev/null \
+                | grep -o '"tag_name":"[^"]*"' | head -1 | cut -d'"' -f4 | sed 's/^v//' || true)
+              if [ -z "$SUKISU_RELEASE_TAG" ]; then
+                SUKISU_RELEASE_TAG=$(curl -fsSL --retry 2 --max-time 15 "$SUKISU_API/tags?limit=10" 2>/dev/null \
+                  | grep -o '"name":"v[0-9][^"]*"' | head -1 | cut -d'"' -f4 | sed 's/^v//' || true)
+              fi
+              if [[ "${SUKISU_MAIN_COMMIT_COUNT:-}" =~ ^[0-9]+$ ]]; then
+                echo "SUKISU_MAIN_COMMIT_COUNT=$SUKISU_MAIN_COMMIT_COUNT" >> "$GITHUB_ENV"
+              fi
+              export SUKISU_MAIN_COMMIT_COUNT SUKISU_RELEASE_TAG
               bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
               ;;
             "BakaSU")
@@ -704,8 +770,14 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
           KSU_VERSION=""
-          if [ -n "${{ inputs.ksu_commit }}" ] && [ -d KernelSU/.git ]; then
-            KSU_COUNT=$(git -C KernelSU rev-list --count "${{ inputs.ksu_commit }}" 2>/dev/null || echo "")
+          if [ -n "${{ inputs.ksu_commit }}" ]; then
+            if [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ] && [[ "${SUKISU_MAIN_COMMIT_COUNT:-}" =~ ^[0-9]+$ ]]; then
+              KSU_COUNT="$SUKISU_MAIN_COMMIT_COUNT"
+            elif [ -d KernelSU/.git ]; then
+              KSU_COUNT=$(git -C KernelSU rev-list --count "${{ inputs.ksu_commit }}" 2>/dev/null || echo "")
+            else
+              KSU_COUNT=""
+            fi
             if [ -n "$KSU_COUNT" ]; then
               case "${{ inputs.ksu_variant }}" in
                 SukiSU-Nova) KSU_VERSION=$((30000 + KSU_COUNT + 996)) ;;

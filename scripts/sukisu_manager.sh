@@ -2,9 +2,9 @@
 set -euo pipefail
 
 CHANNEL="${1:-release}"
-KSU_DIR="${2:-KernelSU}"
 # 上游安装包迁到 Codeberg，manager-ci Release 的字段与 Gitea API 兼容
 API="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases"
+REPO_API="https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU"
 ACCEPT="Accept: application/json"
 
 case "$CHANNEL" in
@@ -49,19 +49,25 @@ else
   exit 1
 fi
 
-COMMIT=""
+REF="main"
 if [ "$ROLLING" = false ]; then
-  COMMIT=$(git -C "$KSU_DIR" rev-parse --verify "${TAG}^{commit}")
-else
-  # The rolling release replaces APKs without moving its tag, so only the
-  # current main history count can confirm that the APK was built from HEAD.
-  COMMIT=$(git -C "$KSU_DIR" rev-parse origin/main)
+  REF="$TAG"
 fi
-if [ -z "$COMMIT" ]; then
-  echo "::error::无法在 SukiSU-Nova main 中找到与管理器 $VERSION 对齐的提交"
+
+# 通过上游 Forgejo API 一次获取目标 ref 的提交 SHA 与累计提交数（无需全量 git clone）
+HDR_FILE=$(mktemp)
+BODY_FILE=$(mktemp)
+trap 'rm -f "$HDR_FILE" "$BODY_FILE"' EXIT
+curl -fsSL --retry 3 --retry-delay 3 --max-time 30 -G \
+  --data-urlencode "sha=$REF" --data "limit=1" \
+  -D "$HDR_FILE" -o "$BODY_FILE" "$REPO_API/commits"
+
+COMMIT=$(jq -r '.[0].sha // empty' "$BODY_FILE")
+COUNT=$(tr -d '\r' < "$HDR_FILE" | sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | tail -n 1)
+if [ -z "$COMMIT" ] || ! [[ "${COUNT:-}" =~ ^[0-9]+$ ]]; then
+  echo "::error::无法从 SukiSU-Nova 上游 API 获取 $REF 对应的提交或版本计数"
   exit 1
 fi
-COUNT=$(git -C "$KSU_DIR" rev-list --count "$COMMIT")
 ACTUAL_VERSION=$((30000 + COUNT + 996))
 if [ "$VERSION" -ne "$ACTUAL_VERSION" ]; then
   if [ "$ROLLING" = false ]; then

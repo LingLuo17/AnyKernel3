@@ -129,8 +129,14 @@ jobs:
 
       - name: 安装依赖
         run: |
-          sudo apt-get update
-          sudo apt-get install -y git curl jq unzip
+          MISSING_PKGS=""
+          for cmd in git curl jq unzip; do
+            command -v "$cmd" >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS $cmd"
+          done
+          if [ -n "$MISSING_PKGS" ]; then
+            sudo apt-get update
+            sudo apt-get install -y $MISSING_PKGS
+          fi
 
       - name: 获取 KSU & SUSFS 版本
         id: get_version
@@ -139,30 +145,31 @@ jobs:
 
           if [ "${{ inputs.kernelsu_variant }}" == "SukiSU-Nova" ]; then
             echo "This is the SukiSU-Nova variant"
-            git clone https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git KernelSU
+            SUKISU_HDR=$(mktemp)
+            curl -fsSL --retry 3 --retry-delay 3 --max-time 30 \
+              -D "$SUKISU_HDR" -o /dev/null \
+              "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/commits?sha=main&limit=1"
+            KSU_GIT_VERSION=$(tr -d '\r' < "$SUKISU_HDR" | sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | tail -n 1)
+            rm -f "$SUKISU_HDR"
+            if ! [[ "${KSU_GIT_VERSION:-}" =~ ^[0-9]+$ ]]; then
+              echo "::error::无法从 SukiSU 上游 API 获取 main 提交数"
+              exit 1
+            fi
+            KSU_VERSION=$((30000 + KSU_GIT_VERSION + 996))
           elif [ "${{ inputs.kernelsu_variant }}" == "BakaSU" ]; then
             echo "This is the BakaSU variant"
             git clone https://github.com/Baka-SU/BakaSU.git KernelSU
+            KSU_GIT_VERSION=$(git -C KernelSU rev-list --count HEAD)
+            KSU_VERSION=$((30700 + KSU_GIT_VERSION))
           elif [ "${{ inputs.kernelsu_variant }}" == "FinaSU" ]; then
             echo "This is the FinaSU variant"
             git clone https://github.com/LyraVoid/FinaSU.git KernelSU
-          else
-            echo "Unknown variant"
-            exit 1
-          fi
-
-          cd KernelSU
-
-          # 计算KSU版本号
-          KSU_GIT_VERSION=$(git rev-list --count HEAD)
-
-          if [ "${{ inputs.kernelsu_variant }}" == "SukiSU-Nova" ]; then
-            KSU_VERSION=$((30000 + KSU_GIT_VERSION + 996))
-          elif [ "${{ inputs.kernelsu_variant }}" == "FinaSU" ]; then
+            KSU_GIT_VERSION=$(git -C KernelSU rev-list --count HEAD)
             # FinaSU 内核 Kbuild 与管理器 build.gradle.kts 均以 30000 + git 提交数计算版本
             KSU_VERSION=$((30000 + KSU_GIT_VERSION))
           else
-            KSU_VERSION=$((30700 + KSU_GIT_VERSION))
+            echo "Unknown variant"
+            exit 1
           fi
           echo $KSU_VERSION
           echo "KSU_VERSION=$KSU_VERSION" >> $GITHUB_ENV

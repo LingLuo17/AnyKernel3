@@ -38,6 +38,14 @@ apply_sukisu() {
   sed -i -E "s|^(KSU_VERSION_FULL[[:space:]]*:=.*)\\\$\(call git_branch\)|\1${BRAND}|" "$version_file"
   grep -qE "^KSU_VERSION_FULL[[:space:]]*:=.*@${BRAND}[),]" "$version_file" \
     || { echo "::error::未能在 $version_file 中固定内核版本后缀（上游结构可能已变化）"; exit 1; }
+  # 浅克隆场景禁止编译期触发 git fetch --unshallow，并直接固定提交计数与正式版号
+  sed -i '/fetch --unshallow/d' "$version_file"
+  if [[ "${SUKISU_MAIN_COMMIT_COUNT:-}" =~ ^[0-9]+$ ]]; then
+    sed -i -E "s|^RELEASE_COMMITS[[:space:]]*:=.*|RELEASE_COMMITS := ${SUKISU_MAIN_COMMIT_COUNT}|" "$version_file"
+  fi
+  if [ -n "${SUKISU_RELEASE_TAG:-}" ]; then
+    sed -i -E "s|^KSU_RELEASE_VER[[:space:]]*:=.*|KSU_RELEASE_VER := ${SUKISU_RELEASE_TAG}|" "$version_file"
+  fi
   git -C "$KSU_DIR" update-index --skip-worktree "kernel/$version_target"
 }
 
