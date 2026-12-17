@@ -681,7 +681,7 @@ jobs:
       - name: 获取 KernelSU 提交信息
         run: |
           case "${{ inputs.kernelsu_variant }}" in
-            "SukiSU-Nova") REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"; REPO_URL2="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU" ;;
+            "SukiSU-Nova") REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"; REPO_URL2="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU" ;;
             "BakaSU") REPO_URL="https://github.com/Baka-SU/BakaSU.git"; REPO_URL2="https://github.com/Baka-SU/BakaSU" ;;
             "FinaSU") REPO_URL="https://github.com/LyraVoid/FinaSU.git"; REPO_URL2="https://github.com/LyraVoid/FinaSU" ;;
           esac

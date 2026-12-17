@@ -499,8 +499,8 @@ jobs:
           case "${{ inputs.ksu_variant }}" in
             "SukiSU-Nova")
               echo "添加 ${{ inputs.ksu_variant }}..."
-              SUKISU_REPO="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
-              SUKISU_API="https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU"
+              SUKISU_REPO="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
+              SUKISU_API="https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU"
               clone_sukisu() {
                 local ref="$1"
                 rm -rf KernelSU

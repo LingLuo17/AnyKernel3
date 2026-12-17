@@ -4,7 +4,7 @@ set -euo pipefail
 CHANNEL="${1:-release}"
 # 上游安装包迁到 Codeberg，manager-ci Release 的字段与 Gitea API 兼容
 API="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases"
-REPO_API="https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU"
+REPO_API="https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU"
 ACCEPT="Accept: application/json"
 
 case "$CHANNEL" in

@@ -19,7 +19,7 @@
 # UAPI 后同样自动跳过。
 #
 # 用法: sync.sh [KernelSU 目录]（调用方工作目录需为 $KERNEL_ROOT，
-#       需可访问官方源码仓库 git.zako.shirkneko.top）
+#       需可访问官方源码仓库 git.nya.shirkneko.top）
 
 set -eo pipefail
 
@@ -49,7 +49,7 @@ read_uapi() {
 }
 
 # 取官方 main 的 supercall.h（web 布局，UAPI 定义以 static const 发布）
-MAIN_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/uapi/supercall.h"
+MAIN_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/raw/branch/main/uapi/supercall.h"
 MAIN_FILE=$(mktemp)
 MAIN_JSON=""
 for ATTEMPT in 1 2 3; do
