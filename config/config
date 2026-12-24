@@ -1,5 +1,5 @@
 # ==================== 自定义提交配置 ====================
-# 本文件用于配置 SUSFS 和 SukiSU-Nova 仓库的自定义提交
+# 本文件用于配置 SUSFS 仓库的自定义提交
 #
 # 使用说明:
 #   1. 将 custom 设为 true 启用自定义提交功能
@@ -7,8 +7,9 @@
 #   3. 留空表示使用该分支的最新提交
 #
 # 示例:
-#   gki-android14-6.1=abc123def456
-#   sukisu=def789abc123
+#   gki-android14-6.1=a660a45bb3c41394d62a91b505e003f0ee6c59f5
+#
+# SUSFS 提交来源: https://gitlab.com/simonpunk/susfs4ksu
 #
 # ================================================================
 
@@ -25,7 +26,3 @@ gki-android14-6.1=
 gki-android15-6.6=
 gki-android16-6.12=
 gki-android17-6.18=
-
-# ==================== SukiSU-Nova 的 commit hash ====================
-# 仅当 custom=true 且使用 SukiSU-Nova 变体时生效
-sukisu=

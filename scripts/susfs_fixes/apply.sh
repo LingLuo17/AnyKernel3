@@ -137,6 +137,24 @@ print("selinux_hide.c: wrapped cap_capable/audit_log/security_validate_transitio
 PYEOF
 }
 
+verify_official_susfs_driver() {
+  local LABEL="$1"
+  local KDIR="$KERNEL_ROOT/KernelSU/kernel"
+  local OPT
+  for OPT in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+             KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+             KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP \
+             KSU_SUSFS_PRIORITY_UID_FILTER; do
+    grep -qx "config $OPT" "$KDIR/Kconfig" \
+      || { echo "::error::$LABEL Kconfig 缺少 config $OPT" >&2; exit 1; }
+  done
+  grep -q 'susfs_init();' "$KDIR/core/init.c" \
+    || { echo "::error::$LABEL core/init.c 未调用 susfs_init()" >&2; exit 1; }
+  grep -qE '^int ksu_handle_setresuid\(uid_t ruid, uid_t euid, uid_t suid\)' "$KDIR/hook/setuid_hook.c" \
+    || { echo "::error::$LABEL setuid_hook.c 缺少三参数 ksu_handle_setresuid" >&2; exit 1; }
+  echo "$LABEL SUSFS 驱动集成校验通过"
+}
+
 case "$KSU_VARIANT" in
   "SukiSU-Nova"|"BakaSU")
     echo "SukiSU-Nova/BakaSU 使用内置 SUSFS 支持"
@@ -145,6 +163,99 @@ case "$KSU_VARIANT" in
     echo "FinaSU 使用树内原生 SUSFS 集成（驱动侧不打补丁，形态同 SukiSU-Nova/BakaSU）"
     verify_finasu_native_susfs
     fix_finasu_selinux_hide_decls
+    ;;
+  "KernelSU")
+    echo "KernelSU: 应用 SUSFS 驱动补丁 10_enable_susfs_for_ksu.patch"
+    KSU_DRV="$KERNEL_ROOT/KernelSU"
+    TEN_PATCH="$SUSFS4KSU/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
+    [ -f "$TEN_PATCH" ] || { echo "::error::缺少 $TEN_PATCH" >&2; exit 1; }
+    if ! grep -qx 'config KSU_SUSFS' "$KSU_DRV/kernel/Kconfig"; then
+      python3 - "$KSU_DRV" <<'PYEOF'
+import os, sys
+
+root = sys.argv[1]
+pairs = [
+    ("kernel/hook/setuid_hook.c",
+     "        ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);\n"
+     "        ksu_set_task_tracepoint_flag(current);\n"
+     "        spin_unlock_irq(&current->sighand->siglock);\n\n"
+     "        ksu_install_fd();",
+     "        ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);\n"
+     "        spin_unlock_irq(&current->sighand->siglock);\n\n"
+     "        ksu_mark_task(current, true);\n"
+     "        ksu_install_fd();"),
+    ("kernel/hook/setuid_hook.c",
+     "        ksu_set_task_tracepoint_flag(current);\n"
+     "    } else {\n"
+     "        ksu_clear_task_tracepoint_flag_if_needed(current);",
+     "        ksu_mark_task(current, true);\n"
+     "    } else {\n"
+     "        ksu_unmark_current();"),
+    ("kernel/policy/app_profile.c",
+     "    for_each_thread (p, t) {\n"
+     "        ksu_set_task_tracepoint_flag(t);\n"
+     "    }",
+     "    rcu_read_lock();\n"
+     "    for_each_thread (p, t) {\n"
+     "        ksu_mark_task(t, true);\n"
+     "    }\n"
+     "    rcu_read_unlock();"),
+]
+for rel, old, new in pairs:
+    p = os.path.join(root, rel)
+    s = open(p, encoding="utf-8").read()
+    if new in s and old not in s:
+        continue
+    if s.count(old) != 1:
+        raise SystemExit(f"::error::{rel}: 10_enable 前置上下文不匹配")
+    open(p, "w", encoding="utf-8", newline="\n").write(s.replace(old, new, 1))
+PYEOF
+      if ! git -C "$KSU_DRV" apply --whitespace=nowarn "$TEN_PATCH"; then
+        echo "::error::KernelSU 应用 10_enable_susfs_for_ksu.patch 失败"
+        exit 1
+      fi
+      if find "$KSU_DRV" -name '*.rej' -print -quit | grep -q .; then
+        echo "::error::KernelSU 10_enable 补丁产生了 .rej 冲突文件"
+        exit 1
+      fi
+    fi
+    verify_official_susfs_driver "KernelSU"
+    ;;
+  "KernelSU-Next")
+    echo "KernelSU-Next: 校验并适配 pershoot dev-susfs 原生 SUSFS 驱动"
+    # 管理器使用官方 APK：UAPI 版本上报对齐所选官方提交，SUSFS 模式下钩子类型显示为 Inline (SuSFS)
+    python3 - "$KERNEL_ROOT/KernelSU/kernel/supercall/dispatch.c" "${KSU_UAPI:-7}" <<'PYEOF'
+import sys
+
+path, uapi = sys.argv[1], sys.argv[2]
+if not uapi.isdigit():
+    raise SystemExit("::error::KSU_UAPI 不是有效数字: " + uapi)
+s = open(path, encoding="utf-8", errors="surrogateescape").read()
+
+old_uapi = "    cmd.uapi_version = KERNEL_SU_UAPI_VERSION;"
+if s.count(old_uapi) != 1:
+    raise SystemExit("::error::dispatch.c: uapi_version anchor mismatch")
+s = s.replace(old_uapi, "    cmd.uapi_version = " + uapi + ";", 1)
+
+old_mode = (
+    "#elif defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) || defined(CONFIG_KPROBES)\n"
+    "    strscpy(cmd.mode, \"Hybrid\", sizeof(cmd.mode));\n"
+    "#else\n"
+    "    strscpy(cmd.mode, \"Inline\", sizeof(cmd.mode));\n"
+    "#endif\n"
+)
+new_mode = (
+    "#else\n"
+    "    strscpy(cmd.mode, \"Inline (SuSFS)\", sizeof(cmd.mode));\n"
+    "#endif\n"
+)
+if s.count(old_mode) != 1:
+    raise SystemExit("::error::dispatch.c: hook mode anchor mismatch")
+s = s.replace(old_mode, new_mode, 1)
+open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+print(f"dispatch.c: UAPI 已对齐为 {uapi}，SUSFS 钩子模式显示为 Inline (SuSFS)")
+PYEOF
+    verify_official_susfs_driver "KernelSU-Next"
     ;;
 esac
 
@@ -507,7 +618,71 @@ PYEOF
 
 normalize_kallsyms_lto_hunks
 
+# 主补丁声明单参数 ksu_handle_sys_read，驱动实现为三参数；统一签名避免 ThinLTO/CFI 跨编译单元类型冲突
+if grep -qF 'void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr)' \
+    "$KERNEL_ROOT/KernelSU/kernel/runtime/ksud_integration.c" 2>/dev/null; then
+  python3 - "$SUSFS_PATCH" <<'PYEOF'
+import sys
+
+path = sys.argv[1]
+s = open(path, encoding="utf-8", errors="surrogateescape").read()
+old_decl = "void ksu_handle_sys_read(unsigned int fd);"
+new_decl = "void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);"
+old_call = "ksu_handle_sys_read(fd);"
+new_call = "ksu_handle_sys_read(fd, NULL, NULL);"
+if s.count(old_decl) != 1 or s.count(old_call) != 1:
+    raise SystemExit("::error::50_add 中 ksu_handle_sys_read 声明/调用形态异常")
+s = s.replace(old_decl, new_decl, 1).replace(old_call, new_call, 1)
+open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+print("ksu_handle_sys_read 声明与调用已对齐驱动三参数原型")
+PYEOF
+fi
+
+# pershoot selinux_hide.c 的函数指针在 6.6+ 需显式与 NULL 比较，规避 -Werror=pointer-bool-conversion
+SELINUX_HIDE_C="$KERNEL_ROOT/KernelSU/kernel/feature/selinux_hide.c"
+if [ -f "$SELINUX_HIDE_C" ] && grep -qF 'static void (*security_dump_masked_av_fn)' "$SELINUX_HIDE_C"; then
+  sed -i 's/if (security_dump_masked_av_fn)/if (security_dump_masked_av_fn != NULL)/g; s/if (context_struct_compute_av_fn)/if (context_struct_compute_av_fn != NULL)/g' "$SELINUX_HIDE_C"
+  echo "已修正 selinux_hide.c 函数指针 NULL 比较"
+fi
+
 patch -p1 < "$SUSFS_PATCH" || true
+
+# 部分主补丁把 show_fdinfo 回调扩为三参数但漏改 fanotify_fdinfo，开启 CONFIG_FANOTIFY 时触发 -Werror
+python3 - <<'PYEOF'
+import os, re
+
+path = "fs/notify/fdinfo.c"
+if not os.path.exists(path):
+    print("fdinfo.c: not present, skip fanotify_fdinfo arity fix")
+    raise SystemExit(0)
+
+s = open(path, encoding="utf-8", errors="surrogateescape").read()
+wide_show = re.compile(
+    r"static void show_fdinfo\(struct seq_file \*m, struct file \*f,\s*\n"
+    r"\s*void \(\*show\)\(struct seq_file \*m,\s*\n"
+    r"\s*struct fsnotify_mark \*mark,\s*\n"
+    r"\s*struct file \*file\)\)"
+)
+fan2 = re.compile(r"static void fanotify_fdinfo\(struct seq_file \*m, struct fsnotify_mark \*mark\)")
+fan3 = re.compile(
+    r"static void fanotify_fdinfo\(struct seq_file \*m, struct fsnotify_mark \*mark,"
+    r"\s*\n?\s*struct file \*file\)"
+)
+if not wide_show.search(s) or fan3.search(s):
+    print("fdinfo.c: fanotify_fdinfo 参数已匹配或无需调整，跳过")
+    raise SystemExit(0)
+if not fan2.search(s):
+    print("fdinfo.c: 未找到两参数 fanotify_fdinfo，跳过")
+    raise SystemExit(0)
+s = fan2.sub(
+    "static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark,\n"
+    "\t\t\t     struct file *file)",
+    s,
+    count=1,
+)
+open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+print("fdinfo.c: fanotify_fdinfo 已补齐第三个参数 file")
+PYEOF
 
 # ==================== SUSFS：SELinux 钩子不再拦截 sandbox uid ====================
 # 背景：susfs4ksu 主补丁的 SELinux 钩子条件写成 current_uid().val >= 10000，

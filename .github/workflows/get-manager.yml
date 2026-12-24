@@ -71,6 +71,10 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      KSU_MANAGER_TOKEN:
+        description: "Optional token with read access to upstream Actions artifacts"
+        required: false
     outputs:
       susVer:
         description: "The fetched SUSFS version number"
@@ -105,9 +109,9 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       # 输出1: KSU版本号
-      ksuVer: ${{ steps.get_version.outputs.kversion }}
+      ksuVer: ${{ steps.get_version.outputs.kversion || steps.add_KSU.outputs.managerVer }}
       # 输出2: SUSFS版本号
-      susVer: ${{ steps.get_version.outputs.sversion }}
+      susVer: ${{ steps.get_version.outputs.sversion || steps.sus_version.outputs.sversion }}
       # 输出3: Manager 实测版本号
       managerVer: ${{ steps.add_KSU.outputs.managerVer }}
       # 输出4: 内核侧对齐用的提交 SHA（Release 标签或管理器构建提交）
@@ -140,7 +144,7 @@ jobs:
 
       - name: 获取 KSU & SUSFS 版本
         id: get_version
-        if: inputs.ksu_mode != '禁用KSU'
+        if: inputs.ksu_mode != '禁用KSU' && inputs.kernelsu_variant != 'KernelSU' && inputs.kernelsu_variant != 'KernelSU-Next'
         run: |
 
           if [ "${{ inputs.kernelsu_variant }}" == "SukiSU-Nova" ]; then
@@ -183,12 +187,24 @@ jobs:
           echo "kversion=$KSU_VERSION" >> $GITHUB_OUTPUT
           echo "sversion=$SUS_VERSION" >> $GITHUB_OUTPUT
 
+      - name: 获取 SUSFS 版本
+        id: sus_version
+        if: inputs.ksu_mode == '关闭' && (inputs.kernelsu_variant == 'KernelSU' || inputs.kernelsu_variant == 'KernelSU-Next')
+        run: |
+          INFO="https://gitlab.com/simonpunk/susfs4ksu/-/raw/gki-android14-6.1/ksu_module_susfs/module.prop"
+          SUS_VERSION=$(curl -fsSL --retry 3 --retry-delay 3 --max-time 30 "$INFO" | awk -F '=' '$1 == "version" { print $2 }' | tr -d '\r' | head -n 1 || true)
+          if [ -z "$SUS_VERSION" ]; then
+            SUS_VERSION="v2.4.0"
+          fi
+          echo "SUSFS 版本: $SUS_VERSION"
+          echo "sversion=$SUS_VERSION" >> "$GITHUB_OUTPUT"
+
       # ==================== 构建通道 ====================
       # 正式：取官方正式版 Release 的 APK 和标签提交。
       # 最新：SukiSU-Nova 取 manager-ci，BakaSU 取 main 最新上传的 Manager-release。
       - name: 选择管理器来源（构建通道）
         id: channel
-        if: inputs.ksu_mode != '禁用KSU' && inputs.kernelsu_variant != 'SukiSU-Nova'
+        if: inputs.ksu_mode != '禁用KSU' && (inputs.kernelsu_variant == 'BakaSU' || inputs.kernelsu_variant == 'FinaSU')
         run: |
 
           CHANNEL_RAW="${{ inputs.build_channel }}"
@@ -350,9 +366,16 @@ jobs:
       - name: 添加 KernelSU
         id: add_KSU
         if: inputs.ksu_mode != '禁用KSU'
-        continue-on-error: true
+        continue-on-error: ${{ inputs.kernelsu_variant != 'KernelSU' && inputs.kernelsu_variant != 'KernelSU-Next' }}
+        env:
+          VARIANT: ${{ inputs.kernelsu_variant }}
+          BUILD_CHANNEL: ${{ inputs.build_channel }}
+          KSU_MANAGER_TOKEN: ${{ secrets.KSU_MANAGER_TOKEN }}
         run: |
-          VARIANT="${{ inputs.kernelsu_variant }}"
+          if [[ "$VARIANT" == "KernelSU" || "$VARIANT" == "KernelSU-Next" ]]; then
+            GH_TOKEN="${KSU_MANAGER_TOKEN:-$GH_TOKEN}" python3 scripts/ksu_manager.py "$VARIANT" "$BUILD_CHANNEL"
+            exit 0
+          fi
 
           if [ "$VARIANT" = "SukiSU-Nova" ]; then
             bash "$GITHUB_WORKSPACE/scripts/sukisu_manager.sh" "${{ inputs.build_channel }}"
@@ -832,8 +855,8 @@ jobs:
 
           if [ "${{ inputs.use_kpm }}" != "true" ]; then
             KPM_ROW="➖ 关闭"
-          elif [ "$VARIANT" = "FinaSU" ]; then
-            KPM_ROW="⚠️ 已选，FinaSU 不支持（将忽略）"
+          elif [[ "$VARIANT" == "FinaSU" || "$VARIANT" == "KernelSU" || "$VARIANT" == "KernelSU-Next" ]]; then
+            KPM_ROW="⚠️ 已选，$VARIANT 不支持（将忽略）"
           else
             KPM_ROW="✅ 启用"
           fi

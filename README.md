@@ -2,7 +2,7 @@
 
 # GKI KernelSU SUSFS
 
-**Automated GKI Kernel Builds | SukiSU-Nova / BakaSU / FinaSU + SUSFS Integration**
+**Automated GKI Kernel Builds | KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU + SUSFS Integration**
 
 [![Release](https://img.shields.io/github/v/release/LingLuo17/AnyKernel3?label=Release&style=flat-square&logo=github&logoColor=white&color=2ea44f)](https://github.com/LingLuo17/AnyKernel3/releases)
 [![Coolapk](https://img.shields.io/badge/Follow-Coolapk-3DDC84?style=flat-square&logo=android&logoColor=white)](http://www.coolapk.com/u/38407386)
@@ -41,7 +41,7 @@ Built upon [AnyKernel3](https://github.com/osm0sis/AnyKernel3), this repository 
 
 | Feature | Description |
 |:---|:---|
-| 🔐 KernelSU Variants | Supports SukiSU-Nova / BakaSU / FinaSU variants, selectable at build time |
+| 🔐 KernelSU Variants | Supports KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU variants, selectable at build time |
 | 🔀 Manager Channel | Choose a stable or test version of the manager to build AK3 |
 | 🙈 SUSFS | Kernel-level hiding working with KSU to complete environment spoofing |
 | 💾 ZRAM LZ4 | ZRAM Compression Algorithm Patch |
@@ -60,7 +60,7 @@ Built upon [AnyKernel3](https://github.com/osm0sis/AnyKernel3), this repository 
 2. Go to the **Actions** page and pick the workflow for your kernel version
 3. Click **Run workflow** and fill in the parameters as needed:
    - `android_version` / `kernel_version` / `sub_level` / `os_patch_level`
-   - `ksu_variant`: KernelSU variant (SukiSU-Nova / BakaSU / FinaSU)
+   - `ksu_variant`: KernelSU variant (KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU)
    - `build_channel`: manager channel
      - `正式 (Release)` builds AK3 with the stable version of the manager.
      - `最新 (HEAD)` builds AK3 with the test version of the manager.
@@ -74,33 +74,26 @@ Built upon [AnyKernel3](https://github.com/osm0sis/AnyKernel3), this repository 
 
 ## 🔧 Custom Commit Configuration
 
-The [`config/config`](config/config) file lets you pin specific commits for SUSFS and SukiSU-Nova.
+The [`config/config`](config/config) file lets you pin specific commits for SUSFS.
 
 **What is a commit?**
 
-A commit is a hash string representing the state of a repository at a certain point in time. For example, setting SukiSU-Nova to `4b8644515fe6d87a109129e590ccd9d33a855dca` means the kernel will be built with the SukiSU-Nova version from January 30.
+A commit is a hash string representing the state of a repository at a certain point in time. For example, setting `gki-android14-6.1` to a specific commit hash builds that kernel branch with the SUSFS version from that commit.
 
 **Why pin a commit?**
 
-- Roll back to a stable version when upstream updates introduce bugs or compatibility issues
-- Manually specify a compatible version when SUSFS and SukiSU-Nova are out of sync and the build fails
+- Roll back SUSFS to a stable version when upstream updates introduce bugs or compatibility issues
+- Manually specify a compatible SUSFS version when the latest upstream branch fails to build
 
 **How to get a commit hash?**
 
 - SUSFS: [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu) (GitLab → Repository → Commits)
-- SukiSU-Nova: [SukiSU-Nova](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU) (commit history page)
-
-## 🛠️ Recommended After Installation
-### 🔧 Xposed Modules
-| Module | Description |
-|:---:|:---|
-| **FuseFixer** | [Unicode zero-width character fix module](https://github.com/5ec1cff/FuseFixer) |
 
 ## 🙏 Acknowledgments
 
 - [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3)
 - [zzh20188/GKI_KernelSU_SUSFS](https://github.com/zzh20188/GKI_KernelSU_SUSFS) / [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS)
-- [SukiSU-Nova](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU) / [BakaSU](https://bakasu.org/) / [FinaSU](https://github.com/LyraVoid/FinaSU)
+- [KernelSU](https://github.com/tiann/KernelSU) / [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) / [SukiSU-Nova](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU) / [BakaSU](https://bakasu.org/) / [FinaSU](https://github.com/LyraVoid/FinaSU)
 - [SUSFS](https://gitlab.com/simonpunk/susfs4ksu)
 
 <div align="center">
@@ -133,7 +126,7 @@ A commit is a hash string representing the state of a repository at a certain po
 
 # GKI KernelSU SUSFS
 
-**自动化构建 GKI 内核 | 集成 SukiSU-Nova/BakaSU/FinaSU + SUSFS**
+**自动化构建 GKI 内核 | 集成 KernelSU/KernelSU-Next/SukiSU-Nova/BakaSU/FinaSU + SUSFS**
 
 [English](#gki-kernelsu-susfs) | **简体中文**
 
@@ -164,7 +157,7 @@ A commit is a hash string representing the state of a repository at a certain po
 
 | 特性 | 说明 |
 |:---|:---|
-| 🔐 KernelSU 变体 | 支持 SukiSU-Nova / BakaSU / FinaSU 变体，构建时按需选择 |
+| 🔐 KernelSU 变体 | 支持 KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU 变体，构建时按需选择 |
 | 🔀 构建管理器通道 | 可选使用正式版或测试版的管理器来构建 AK3 |
 | 🙈 SUSFS | 内核级隐藏，配合 KSU 完成环境伪装 |
 | 💾 ZRAM LZ4 | ZRAM 压缩算法补丁 |
@@ -183,7 +176,7 @@ A commit is a hash string representing the state of a repository at a certain po
 2. 进入 **Actions** 页面，选择对应内核版本的工作流
 3. 点击 **Run workflow**，按需填写参数：
    - `android_version` / `kernel_version` / `sub_level` / `os_patch_level`
-   - `ksu_variant`：KernelSU 变体（SukiSU-Nova / BakaSU / FinaSU）
+   - `ksu_variant`：KernelSU 变体（KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU）
    - `build_channel`：构建管理器通道
      - `正式 (Release)` 使用正式版的管理器构建 AK3。
      - `最新 (HEAD)` 使用测试版的管理器构建 AK3。
@@ -197,34 +190,26 @@ A commit is a hash string representing the state of a repository at a certain po
 
 ## 🔧 自定义提交配置
 
-通过 [`config/config`](config/config) 文件可以指定 SUSFS 和 SukiSU-Nova 使用特定的 commit。
+通过 [`config/config`](config/config) 文件可以指定 SUSFS 使用特定的 commit。
 
 **什么是提交 (commit)？**
 
-提交是一串哈希字符串，代表仓库在某个时间点的状态。例如将 SukiSU-Nova 设为 `4b8644515fe6d87a109129e590ccd9d33a855dca`，即使用 1 月 30 日的 SukiSU-Nova 版本编译内核。
+提交是一串哈希字符串，代表仓库在某个时间点的状态。例如将 `gki-android14-6.1` 设为某个 commit hash，即使用该提交对应的 SUSFS 版本编译 6.1 内核。
 
 **为什么要指定提交？**
 
-- 当上游仓库更新引入 bug 或兼容性问题时，可回退到稳定版本
-- 当 SUSFS 与 SukiSU-Nova 版本不同步导致编译失败时，可手动指定兼容的版本
+- 当 SUSFS 上游更新引入 bug 或兼容性问题时，可回退到稳定版本
+- 当最新 SUSFS 分支导致编译失败时，可手动指定兼容的版本
 
 **如何获取提交哈希？**
 
 - SUSFS：[susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)（GitLab → Repository → Commits）
-- SukiSU-Nova：[SukiSU-Nova](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU)（提交历史页面）
-
-## 🛠️ 安装后推荐
-### 🔧 Xposed 模块
-
-| 模块 | 说明 |
-|:---:|:---|
-| **FuseFixer** | [Unicode零宽修复模块](https://github.com/5ec1cff/FuseFixer) |
 
 ## 🙏 致谢
 
 - [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3)
 - [zzh20188/GKI_KernelSU_SUSFS](https://github.com/zzh20188/GKI_KernelSU_SUSFS) / [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS)
-- [SukiSU-Nova](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU) / [BakaSU](https://bakasu.org/) / [FinaSU](https://github.com/LyraVoid/FinaSU)
+- [KernelSU](https://github.com/tiann/KernelSU) / [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) / [SukiSU-Nova](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU) / [BakaSU](https://bakasu.org/) / [FinaSU](https://github.com/LyraVoid/FinaSU)
 - [SUSFS](https://gitlab.com/simonpunk/susfs4ksu)
 
 <div align="center">

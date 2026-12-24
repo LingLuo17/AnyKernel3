@@ -12,10 +12,12 @@ on:
         required: true
         type: choice
         options:
+          - KernelSU
+          - KernelSU-Next
           - SukiSU-Nova
           - BakaSU
           - FinaSU
-        default: FinaSU
+        default: KernelSU
       build_channel:
         description: "构建管理器通道"
         required: false

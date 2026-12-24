@@ -37,10 +37,12 @@ on:
         description: "KernelSU 变体"
         type: choice
         options:
+          - KernelSU
+          - KernelSU-Next
           - SukiSU-Nova
           - BakaSU
           - FinaSU
-        default: FinaSU
+        default: KernelSU
 
       build_channel:
         description: "构建管理器通道"
@@ -561,12 +563,17 @@ jobs:
       # ==================== 设置显示名称 ====================
       # 预计算各种显示名称，简化后续引用
       - name: 设置显示名称
+        env:
+          KSU_MODE: ${{ inputs.ksu_mode }}
         run: |
+          echo "KSU_MODE=$KSU_MODE" >> "$GITHUB_ENV"
           # KSU 显示名称
           case "${{ inputs.kernelsu_variant }}" in
             "SukiSU-Nova")    KSU_NAME="SukiSU-Nova" ;;
             "BakaSU")  KSU_NAME="BakaSU" ;;
             "FinaSU")  KSU_NAME="FinaSU" ;;
+            "KernelSU") KSU_NAME="KernelSU" ;;
+            "KernelSU-Next") KSU_NAME="KernelSU-Next" ;;
           esac
           echo "KSU_NAME=$KSU_NAME" >> $GITHUB_ENV
 
@@ -599,7 +606,11 @@ jobs:
           echo "NET_ENHANCE_STATUS=${{ inputs.use_net_enhance && '开启' || '未开启' }}" >> $GITHUB_ENV
 
           # Hook 类型
-          echo "HOOK_TYPE=SUSFS Inline Hooks" >> $GITHUB_ENV
+          if [ "$KSU_MODE" = "关闭" ]; then
+            echo "HOOK_TYPE=SUSFS Inline Hooks" >> "$GITHUB_ENV"
+          else
+            echo "HOOK_TYPE=上游默认" >> "$GITHUB_ENV"
+          fi
 
           # NoMount 挂载元模块
           echo "NOMOUNT_STATUS=${{ inputs.use_nomount && '启用' || '未开启' }}" >> $GITHUB_ENV
@@ -612,7 +623,7 @@ jobs:
           echo "RELEASE_HEADER=**${KSU_NAME} ${KSU_VER}** + **SUSFS ${SUS_VER}**" >> $GITHUB_ENV
 
           # KernelSU / SUSFS 模式覆盖（GITHUB_ENV 后写入的同名变量生效）
-          case "${{ inputs.ksu_mode }}" in
+          case "$KSU_MODE" in
             "禁用KSU")
               echo "KSU_NAME=未集成" >> $GITHUB_ENV
               echo "KSU_VER=-" >> $GITHUB_ENV
@@ -672,6 +683,8 @@ jobs:
               ;;
             "BakaSU") BRANCH="main" ;;
             "FinaSU") BRANCH="master" ;;
+            "KernelSU") BRANCH="main" ;;
+            "KernelSU-Next") BRANCH="dev" ;;
             *) echo "错误: 未知变体" >&2; exit 1 ;;
           esac
           echo "KSU_BRANCH=$BRANCH" >> $GITHUB_ENV
@@ -679,20 +692,21 @@ jobs:
       # ==================== 获取 KernelSU 提交信息 ====================
       # 获取当前使用的 KernelSU 版本的 Git 提交信息
       - name: 获取 KernelSU 提交信息
+        if: inputs.ksu_mode != '禁用KSU'
+        env:
+          MANAGER_COMMIT: ${{ needs.get-manager.outputs.ksuCommit }}
         run: |
           case "${{ inputs.kernelsu_variant }}" in
             "SukiSU-Nova") REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"; REPO_URL2="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU" ;;
             "BakaSU") REPO_URL="https://github.com/Baka-SU/BakaSU.git"; REPO_URL2="https://github.com/Baka-SU/BakaSU" ;;
             "FinaSU") REPO_URL="https://github.com/LyraVoid/FinaSU.git"; REPO_URL2="https://github.com/LyraVoid/FinaSU" ;;
+            "KernelSU") REPO_URL2="https://github.com/tiann/KernelSU"; REPO_URL="$REPO_URL2.git" ;;
+            "KernelSU-Next") REPO_URL2="https://github.com/KernelSU-Next/KernelSU-Next"; REPO_URL="$REPO_URL2.git" ;;
           esac
 
-          if [ "${{ inputs.kernelsu_variant }}" = "SukiSU-Nova" ] && [ -f "config/config" ]; then
-            CUSTOM_ENABLED=$(grep "^custom=" config/config | cut -d'=' -f2)
-            CUSTOM_COMMIT=$(grep "^sukisu=" config/config | cut -d'=' -f2)
-            if [ "$CUSTOM_ENABLED" = "true" ] && [ -n "$CUSTOM_COMMIT" ]; then
-              KSU_REF="$CUSTOM_COMMIT"
-              KSU_URL="$REPO_URL2/commit/$CUSTOM_COMMIT"
-            fi
+          if [ -z "${KSU_REF:-}" ] && [[ "$MANAGER_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            KSU_REF="$MANAGER_COMMIT"
+            KSU_URL="$REPO_URL2/commit/$KSU_REF"
           fi
 
           if [ -z "${KSU_REF:-}" ] && [ -n "${CHANNEL_TAG:-}" ]; then
@@ -719,6 +733,7 @@ jobs:
       # ==================== 获取 SUSFS 提交信息 ====================
       # 获取各版本 SUSFS 的 Git 提交信息
       - name: 获取 SUSFS 提交信息
+        if: env.KSU_MODE == '关闭'
         run: |
           GITLAB_OWNER="simonpunk"
           GITLAB_REPO="susfs4ksu"
@@ -796,7 +811,7 @@ jobs:
           append_susfs_commit "${{ inputs.build_a15_6_6 || inputs.build_all }}" "Android 15 / 6.6" "${COMMIT_HASH_gki_android15_6_6}" "${COMMIT_URL_gki_android15_6_6}"
           append_susfs_commit "${{ inputs.build_a16_6_12 || inputs.build_all }}" "Android 16 / 6.12" "${COMMIT_HASH_gki_android16_6_12}" "${COMMIT_URL_gki_android16_6_12}"
           append_susfs_commit "${{ inputs.build_a17_6_18 || inputs.build_all }}" "Android 17 / 6.18" "${COMMIT_HASH_gki_android17_6_18}" "${COMMIT_URL_gki_android17_6_18}"
-          if [ "${{ inputs.ksu_mode }}" != "关闭" ]; then
+          if [ "$KSU_MODE" != "关闭" ]; then
             echo "- 本次构建未集成 SUSFS" > susfs_commits.md
           elif [[ ! -s susfs_commits.md ]]; then
             echo "- 未获取到本次构建对应的 SUSFS 提交信息" > susfs_commits.md
