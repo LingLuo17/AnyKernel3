@@ -907,15 +907,6 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}
         run: bash "$GITHUB_WORKSPACE/scripts/sukisu_uapi_sync/sync.sh" KernelSU
 
-      # builtin 在 app 启动路径（hook/setuid_hook.c）对管理器与授权应用直接
-      # disable_seccomp()，管理器首页 "Seccomp 状态" 显示"未启用"；main 分支 /
-      # BakaSU 为保留过滤器的"过滤模式"。builtin 尚无此实现，本地补齐
-      #（5.10+ 放行 reboot 的 action cache，更早内核维持原行为）。
-      - name: 应用 SukiSU-Nova seccomp 过滤模式补丁
-        if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
-        working-directory: ${{ env.KERNEL_ROOT }}
-        run: bash "$GITHUB_WORKSPACE/scripts/sukisu_seccomp_filter/apply.sh" KernelSU
-
       - name: 应用 SUSFS 补丁
         if: env.ENABLE_SUSFS == 'true'
         working-directory: ${{ env.KERNEL_ROOT }}

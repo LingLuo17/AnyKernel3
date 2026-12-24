@@ -152,6 +152,7 @@ verify_official_susfs_driver() {
     || { echo "::error::$LABEL core/init.c 未调用 susfs_init()" >&2; exit 1; }
   grep -qE '^int ksu_handle_setresuid\(uid_t ruid, uid_t euid, uid_t suid\)' "$KDIR/hook/setuid_hook.c" \
     || { echo "::error::$LABEL setuid_hook.c 缺少三参数 ksu_handle_setresuid" >&2; exit 1; }
+
   echo "$LABEL SUSFS 驱动集成校验通过"
 }
 
@@ -256,6 +257,13 @@ open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(
 print(f"dispatch.c: UAPI 已对齐为 {uapi}，SUSFS 钩子模式显示为 Inline (SuSFS)")
 PYEOF
     verify_official_susfs_driver "KernelSU-Next"
+    ;;
+esac
+
+# 10_enable 会重写 setuid_hook.c，等各变体的 SUSFS 驱动就绪后再保留过滤器。
+case "$KSU_VARIANT" in
+  KernelSU|KernelSU-Next|SukiSU-Nova)
+    python3 "$SCRIPT_DIR/preserve_seccomp.py" "$KSU_VARIANT" "$KERNEL_ROOT/KernelSU/kernel/hook/setuid_hook.c"
     ;;
 esac
 
