@@ -892,6 +892,8 @@ jobs:
 
           ---
 
+          刷写工具：https://github.com/Bacillusf/ReKernelFlasher
+
           推荐模块：https://github.com/sidex15/ksu_module_susfs
 
           Unicode 零宽绕过修复请使用 Xposed 模块：https://github.com/5ec1cff/FuseFixer
