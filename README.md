@@ -84,7 +84,8 @@ A commit is a hash string representing the state of a repository at a certain po
 
 **How to get a commit hash?**
 
-- SUSFS: [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu) (GitLab → Repository → Commits)
+- Android 17 / 6.18: [LingLuo17/susfs4ksu](https://github.com/LingLuo17/susfs4ksu/commits/gki-android17-6.18/) (`gki-android17-6.18`)
+- Other kernels: [simonpunk/susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu) (select the matching GKI branch, then open Commits)
 
 ## 🙏 Acknowledgments
 
@@ -200,7 +201,8 @@ A commit is a hash string representing the state of a repository at a certain po
 
 **如何获取提交哈希？**
 
-- SUSFS：[susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)（GitLab → Repository → Commits）
+- Android 17 / 6.18：[LingLuo17/susfs4ksu](https://github.com/LingLuo17/susfs4ksu/commits/gki-android17-6.18/)（`gki-android17-6.18` 分支）
+- 其他内核：[simonpunk/susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)（选择对应的 GKI 分支，查看提交记录）
 
 ## 🙏 致谢
 
