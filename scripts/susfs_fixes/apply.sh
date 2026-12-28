@@ -137,6 +137,29 @@ print("selinux_hide.c: wrapped cap_capable/audit_log/security_validate_transitio
 PYEOF
 }
 
+apply_ksu_susfs_patch() (
+  local patch="$2" rev
+  local files=(kernel/feature/selinux_hide.c kernel/selinux/rules.c)
+  cd "$1" || return 1
+
+  # KernelSU #4128、#4129、#4141 改动了旧版 10_enable 要替换的代码。
+  # 只匹配已知的补丁和文件版本，将上下文修正与原补丁交给同一次 git apply。
+  # 这样无需切换 KernelSU 版本，也不会在补丁失败时留下回退过的文件。
+  if ! git apply --check --whitespace=nowarn "$patch" 2>/dev/null &&
+     grep -Fxq 'index 9d4dd6ff..a9ed3bb1 100644' "$patch" &&
+     grep -Fxq 'index fe4cfd6b..090c9c12 100644' "$patch"; then
+    for rev in a3958a6a 3a9ade2f 28e7f5ed; do
+      if git diff --quiet "$rev" -- "${files[@]}" 2>/dev/null; then
+        echo "KernelSU: 按 $rev 的文件版本适配 10_enable 补丁上下文"
+        { git diff --no-renames "$rev" a142d896 -- "${files[@]}" && cat "$patch"; } |
+          git apply --whitespace=nowarn -
+        return
+      fi
+    done
+  fi
+  git apply --whitespace=nowarn "$patch"
+)
+
 verify_official_susfs_driver() {
   local LABEL="$1"
   local KDIR="$KERNEL_ROOT/KernelSU/kernel"
@@ -211,7 +234,7 @@ for rel, old, new in pairs:
         raise SystemExit(f"::error::{rel}: 10_enable 前置上下文不匹配")
     open(p, "w", encoding="utf-8", newline="\n").write(s.replace(old, new, 1))
 PYEOF
-      if ! git -C "$KSU_DRV" apply --whitespace=nowarn "$TEN_PATCH"; then
+      if ! apply_ksu_susfs_patch "$KSU_DRV" "$TEN_PATCH"; then
         echo "::error::KernelSU 应用 10_enable_susfs_for_ksu.patch 失败"
         exit 1
       fi
