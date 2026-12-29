@@ -7,19 +7,12 @@ set -e
 KSU_DIR="${1:-KernelSU}"
 MODE="${2:-auto}"   # auto | bakasu | sukisu
 
-# 版本标识常量（base64 编码，避免明文暴露）
-declare -A PATTERNS
-PATTERNS[bakasu]=$(echo 'UkVQT19OQU1FIDo9IEJha2FTVQ==' | base64 -d | base64)
-PATTERNS[finasu_branch]=$(echo 'QCQoS1NVX1ZFUlNJT05fQlJBTkNIKQ==' | base64 -d | base64)
-PATTERNS[marker]=$(echo 'QmFrYVNV' | base64 -d | base64)
-PATTERNS[finasu_marker]=$(echo 'S1NVX1ZFUlNJT05fQlJBTkNI' | base64 -d | base64)
-BRAND=$(echo 'TGluZ0x1bw==' | base64 -d)
+BRAND=LingLuo
 
 apply_bakasu() {
   local kbuild="$KSU_DIR/kernel/Kbuild"
   if [ -f "$kbuild" ]; then
-    local pat=$(echo "${PATTERNS[bakasu]}" | base64 -d)
-    sed -i "s/^${pat}\$/REPO_NAME := ${BRAND}/" "$kbuild"
+    sed -i "s/^REPO_NAME := BakaSU\$/REPO_NAME := $BRAND/" "$kbuild"
     git -C "$KSU_DIR" update-index --skip-worktree kernel/Kbuild
   fi
 }
@@ -56,8 +49,7 @@ apply_finasu() {
   # @LingLuo；须在管理器证书注入（awk 重写 Kbuild）之后调用。
   local kbuild="$KSU_DIR/kernel/Kbuild"
   if [ -f "$kbuild" ]; then
-    local pat=$(echo "${PATTERNS[finasu_branch]}" | base64 -d)
-    sed -i "s/${pat}/@${BRAND}/" "$kbuild"
+    sed -i 's/@$(KSU_VERSION_BRANCH)/@'"$BRAND"'/' "$kbuild"
     git -C "$KSU_DIR" update-index --skip-worktree kernel/Kbuild
   fi
 }
@@ -68,9 +60,9 @@ case "$MODE" in
   finasu)   apply_finasu ;;
   auto)
     # 自动检测：根据 KSU 目录内容判断变体
-    if [ -f "$KSU_DIR/kernel/Kbuild" ] && grep -q "$(echo "${PATTERNS[marker]}" | base64 -d)" "$KSU_DIR/kernel/Kbuild" 2>/dev/null; then
+    if [ -f "$KSU_DIR/kernel/Kbuild" ] && grep -q "BakaSU" "$KSU_DIR/kernel/Kbuild" 2>/dev/null; then
       apply_bakasu
-    elif [ -f "$KSU_DIR/kernel/Kbuild" ] && grep -q "$(echo "${PATTERNS[finasu_marker]}" | base64 -d)" "$KSU_DIR/kernel/Kbuild" 2>/dev/null; then
+    elif [ -f "$KSU_DIR/kernel/Kbuild" ] && grep -q "KSU_VERSION_BRANCH" "$KSU_DIR/kernel/Kbuild" 2>/dev/null; then
       apply_finasu
     else
       apply_sukisu

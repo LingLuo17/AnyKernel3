@@ -68,19 +68,15 @@ on:
       use_zram:
         required: true
         type: boolean
-        default: true
       use_bbg:
         required: true
         type: boolean
-        default: true
       use_net_enhance:
         required: true
         type: boolean
-        default: false
       use_kpm:
         required: true
         type: boolean
-        default: false
       use_rekernel:
         required: false
         type: boolean
@@ -93,8 +89,12 @@ on:
         required: false
         type: boolean
         default: false
+      susfs_refs:
+        type: string
+        default: ""
       enable_susfs:
-        required: true
+        description: "Optional override for direct reusable workflow callers"
+        required: false
         type: boolean
         default: true
       ksu_mode:
@@ -126,12 +126,21 @@ jobs:
     timeout-minutes: 90
 
     env:
-      ENABLE_SUSFS: ${{ (inputs.enable_susfs && inputs.ksu_mode != '禁用KSU' && 'true') || 'false' }}
+      KSU_VARIANT: ${{ inputs.ksu_variant }}
+      ANDROID_VERSION: ${{ inputs.android_version }}
+      KERNEL_VERSION: ${{ inputs.kernel_version }}
+      ENABLE_SUSFS: ${{ (inputs.enable_susfs && inputs.ksu_mode == '关闭' && 'true') || 'false' }}
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
       CCACHE_NOHASHDIR: "true"
       CCACHE_HARDLINK: "true"
 
     steps:
+      - name: 检查 KernelSU 构建模式
+        if: inputs.ksu_mode != '关闭' && inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU'
+        run: |
+          echo "::error::未知的 KernelSU 构建模式，拒绝回退到默认钩子"
+          exit 1
+
       - name: Require upstream manager source
         if: inputs.ksu_mode != '禁用KSU' && (inputs.ksu_variant == 'KernelSU' || inputs.ksu_variant == 'KernelSU-Next')
         env:
@@ -285,31 +294,7 @@ jobs:
 
       - name: 克隆依赖仓库
         run: |
-          # 依赖克隆可能遇到瞬时网络错误；递增等待并随机错峰，避免矩阵任务同时重试。
-          # 每次克隆前清理目标目录，防止上次中断的残留使后续尝试必然失败。
-          clone_with_retry() {
-            local repository="$1" destination="$2"
-            shift 2
-            local attempt delay rc=1
-            for attempt in 1 2 3 4 5; do
-              echo "克隆 $repository（第 $attempt/5 次）..."
-              rm -rf -- "$destination" || return 1
-              if git clone "$repository" "$destination" "$@"; then
-                return 0
-              else
-                rc=$?
-              fi
-              if [ "$attempt" -lt 5 ]; then
-                delay=$((15 * (1 << (attempt - 1)) + RANDOM % 10))
-                echo "::warning::克隆 $repository 失败（退出码 $rc），${delay} 秒后重试"
-                sleep "$delay" || return 1
-              fi
-            done
-            rm -rf -- "$destination" || return 1
-            echo "克隆 $repository 失败，已用尽 5 次尝试（退出码 $rc）" >&2
-            return "$rc"
-          }
-
+          source "$GITHUB_WORKSPACE/scripts/git_helpers.sh"
           ANYKERNEL_BRANCH="gki-2.0"
 
           echo "克隆 AnyKernel3..."
@@ -457,37 +442,6 @@ jobs:
           cp "$GITHUB_WORKSPACE/hmbird_patch.c" ./hmbird_patch.c
           echo "obj-y += hmbird_patch.o" >> Makefile
 
-      - name: 确定 KernelSU 分支
-        id: ksu-branch
-        if: inputs.ksu_mode != '禁用KSU'
-        run: |
-          variant_input="${{ inputs.ksu_variant }}"
-
-          case "$variant_input" in
-            "KernelSU") BRANCH="main" ;;
-            "KernelSU-Next") BRANCH="dev" ;;
-            "BakaSU")
-              BRANCH="-s main"
-              ;;
-            "FinaSU")
-              BRANCH="-s master"
-              ;;
-            "SukiSU-Nova")
-              if [ "$ENABLE_SUSFS" = "false" ]; then
-                BRANCH="main"
-              else
-                BRANCH="builtin"
-              fi
-              ;;
-            *)
-              echo "未知变体: $variant_input" >&2
-              exit 1
-              ;;
-          esac
-
-          echo "BRANCH=$BRANCH" >> $GITHUB_ENV
-          echo "KSU 分支: $BRANCH"
-
       - name: 添加 KernelSU
         if: inputs.ksu_mode != '禁用KSU'
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -495,425 +449,33 @@ jobs:
           KSU_COMMIT: ${{ inputs.ksu_commit }}
           KSU_CERT_SIZE: ${{ inputs.ksu_cert_size }}
           KSU_CERT_HASH: ${{ inputs.ksu_cert_hash }}
-        run: |
-          case "${{ inputs.ksu_variant }}" in
-            "KernelSU")
-              KSU_REPO="https://github.com/tiann/KernelSU.git"
-              git clone --branch "$BRANCH" --no-checkout "$KSU_REPO" KernelSU
-              if ! git -C KernelSU cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null; then
-                git -C KernelSU fetch origin "$KSU_COMMIT"
-              fi
-              git -C KernelSU checkout --detach "$KSU_COMMIT"
-              if [ "$(git -C KernelSU rev-parse HEAD)" != "$KSU_COMMIT" ]; then
-                echo "::error::KernelSU 检出提交与目标不一致"
-                exit 1
-              fi
-              KSU_COUNT=$(git -C KernelSU rev-list --count "$KSU_COMMIT")
-              sed -i '/fetch --unshallow/d' KernelSU/kernel/Kbuild
-              printf '\nKSU_VERSION := %s\n' "$((30000 + KSU_COUNT))" >> KernelSU/kernel/Kbuild
+        run: bash "$GITHUB_WORKSPACE/scripts/setup_ksu.sh"
 
-              DRIVER_DIR="$KERNEL_ROOT/common/drivers"
-              ln -sfnT ../../KernelSU/kernel "$DRIVER_DIR/kernelsu"
-              if ! grep -qFx 'obj-$(CONFIG_KSU) += kernelsu/' "$DRIVER_DIR/Makefile"; then
-                printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVER_DIR/Makefile"
-              fi
-              if ! grep -qFx 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"; then
-                printf '\nsource "drivers/kernelsu/Kconfig"\n' >> "$DRIVER_DIR/Kconfig"
-              fi
-              ;;
-            "KernelSU-Next")
-              OFFICIAL_REPO="https://github.com/KernelSU-Next/KernelSU-Next.git"
-              if [ "$ENABLE_SUSFS" = "true" ]; then
-                # SUSFS 驱动使用 pershoot dev-susfs（与 WildKernels 一致），管理器仍用官方 APK
-                git clone --branch dev-susfs --no-checkout https://github.com/pershoot/KernelSU-Next.git KernelSU
-                git -C KernelSU fetch "$OFFICIAL_REPO" "+refs/tags/*:refs/tags/*" "+refs/heads/dev:refs/remotes/official/dev"
-                git -C KernelSU checkout --detach origin/dev-susfs
-              else
-                git clone --branch dev --no-checkout "$OFFICIAL_REPO" KernelSU
-              fi
-              if ! git -C KernelSU cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null; then
-                git -C KernelSU fetch "$OFFICIAL_REPO" "$KSU_COMMIT"
-              fi
-              if [ "$ENABLE_SUSFS" != "true" ]; then
-                git -C KernelSU checkout --detach "$KSU_COMMIT"
-                if [ "$(git -C KernelSU rev-parse HEAD)" != "$KSU_COMMIT" ]; then
-                  echo "::error::KernelSU-Next 检出提交与目标不一致"
-                  exit 1
-                fi
-              fi
-
-              # detached HEAD 下 Kbuild 的分支推断不可靠，固定为所选官方提交的版本号与标签
-              KSU_COUNT=$(git -C KernelSU rev-list --count "$KSU_COMMIT")
-              KSU_TAG=$(git -C KernelSU describe --tags --abbrev=0 "$KSU_COMMIT" 2>/dev/null || echo "v0.0.1")
-              KSU_UAPI=$(git -C KernelSU show "$KSU_COMMIT:uapi/supercall.h" | sed -n 's/.*KERNEL_SU_UAPI_VERSION = \([0-9][0-9]*\).*/\1/p' | head -n 1)
-              if ! [[ "$KSU_COUNT" =~ ^[0-9]+$ ]] || ! [[ "$KSU_UAPI" =~ ^[0-9]+$ ]]; then
-                echo "::error::无法计算 KernelSU-Next 版本号或 UAPI 版本"
-                exit 1
-              fi
-              sed -i '/fetch --unshallow/d' KernelSU/kernel/Kbuild
-              {
-                printf '\nKSU_VERSION := %s\n' "$((30000 + KSU_COUNT))"
-                printf 'KSU_VERSION_TAG := %s\n' "$KSU_TAG"
-              } >> KernelSU/kernel/Kbuild
-
-              echo "KSU_UAPI=$KSU_UAPI" >> "$GITHUB_ENV"
-
-              DRIVER_DIR="$KERNEL_ROOT/common/drivers"
-              ln -sfnT ../../KernelSU/kernel "$DRIVER_DIR/kernelsu"
-              if ! grep -qFx 'obj-$(CONFIG_KSU) += kernelsu/' "$DRIVER_DIR/Makefile"; then
-                printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVER_DIR/Makefile"
-              fi
-              if ! grep -qFx 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"; then
-                printf '\nsource "drivers/kernelsu/Kconfig"\n' >> "$DRIVER_DIR/Kconfig"
-              fi
-              ;;
-            "SukiSU-Nova")
-              echo "添加 ${{ inputs.ksu_variant }}..."
-              SUKISU_REPO="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
-              SUKISU_API="https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU"
-              clone_sukisu() {
-                local ref="$1"
-                rm -rf KernelSU
-                if git clone --depth 1 --single-branch --no-tags --filter=blob:none --sparse \
-                    -b "$ref" "$SUKISU_REPO" KernelSU 2>/dev/null \
-                    && git -C KernelSU sparse-checkout set kernel uapi; then
-                  return 0
-                fi
-                rm -rf KernelSU
-                mkdir -p KernelSU
-                git -C KernelSU init -q
-                git -C KernelSU remote add origin "$SUKISU_REPO"
-                git -C KernelSU sparse-checkout init --cone
-                git -C KernelSU sparse-checkout set kernel uapi
-                if git -C KernelSU fetch --depth 1 --no-tags --filter=blob:none origin "$ref" 2>/dev/null; then
-                  git -C KernelSU checkout -q --detach FETCH_HEAD
-                  return 0
-                fi
-                rm -rf KernelSU
-                git clone --filter=blob:none --no-checkout --no-tags "$SUKISU_REPO" KernelSU
-                git -C KernelSU sparse-checkout init --cone
-                git -C KernelSU sparse-checkout set kernel uapi
-                git -C KernelSU checkout -q --detach "$ref"
-              }
-              for attempt in 1 2 3; do
-                if clone_sukisu "$BRANCH"; then
-                  break
-                fi
-                if [ "$attempt" -eq 3 ]; then
-                  echo "::error::拉取 SukiSU-Nova ($BRANCH) 失败"
-                  exit 1
-                fi
-                echo "::warning::拉取 SukiSU-Nova ($BRANCH) 失败（第 $attempt/3 次），10 秒后重试..."
-                sleep 10
-              done
-
-              # 挂载到内核驱动树（等价于上游 kernel/setup.sh，避免其全量 git clone）
-              DRIVER_DIR="$KERNEL_ROOT/common/drivers"
-              ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "$KERNEL_ROOT/KernelSU/kernel")" "$DRIVER_DIR/kernelsu"
-              grep -q "obj-.*CONFIG_KSU.*kernelsu/" "$DRIVER_DIR/Makefile" || \
-                printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVER_DIR/Makefile"
-              if ! grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"; then
-                sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"
-              fi
-
-              # 通过上游 API 查询提交计数与最新正式标签，避免浅克隆依赖完整历史，
-              # 同时固定进 version.mk / Kbuild，防止编译期触发 fetch --unshallow 或重复请求上游。
-              SUKISU_COUNT_REF="main"
-              if [ -n "$KSU_COMMIT" ]; then
-                SUKISU_COUNT_REF="$KSU_COMMIT"
-              fi
-              SUKISU_HDR=$(mktemp)
-              if curl -fsSL --retry 3 --retry-delay 3 --max-time 30 -G \
-                  --data-urlencode "sha=$SUKISU_COUNT_REF" --data "limit=1" \
-                  -D "$SUKISU_HDR" -o /dev/null "$SUKISU_API/commits"; then
-                SUKISU_MAIN_COMMIT_COUNT=$(tr -d '\r' < "$SUKISU_HDR" | sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | tail -n 1)
-              else
-                SUKISU_MAIN_COMMIT_COUNT=""
-              fi
-              rm -f "$SUKISU_HDR"
-              if [ -n "$KSU_COMMIT" ] && { [ "$BRANCH" = "main" ] || [ "$BRANCH" = "builtin" ]; }; then
-                if ! [[ "${SUKISU_MAIN_COMMIT_COUNT:-}" =~ ^[0-9]+$ ]]; then
-                  echo "::error::无法从 SukiSU 上游 API 验证提交 $KSU_COMMIT"
-                  exit 1
-                fi
-                echo "SukiSU-Nova 内核版本由上游按 main 提交数计算（$((30000 + SUKISU_MAIN_COMMIT_COUNT + 996))），与管理器 $KSU_COMMIT 一致"
-              fi
-              SUKISU_RELEASE_TAG=$(curl -fsSL --retry 2 --max-time 15 "$SUKISU_API/releases/latest" 2>/dev/null \
-                | grep -o '"tag_name":"[^"]*"' | head -1 | cut -d'"' -f4 | sed 's/^v//' || true)
-              if [ -z "$SUKISU_RELEASE_TAG" ]; then
-                SUKISU_RELEASE_TAG=$(curl -fsSL --retry 2 --max-time 15 "$SUKISU_API/tags?limit=10" 2>/dev/null \
-                  | grep -o '"name":"v[0-9][^"]*"' | head -1 | cut -d'"' -f4 | sed 's/^v//' || true)
-              fi
-              if [[ "${SUKISU_MAIN_COMMIT_COUNT:-}" =~ ^[0-9]+$ ]]; then
-                echo "SUKISU_MAIN_COMMIT_COUNT=$SUKISU_MAIN_COMMIT_COUNT" >> "$GITHUB_ENV"
-              fi
-              export SUKISU_MAIN_COMMIT_COUNT SUKISU_RELEASE_TAG
-              bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
-              ;;
-            "BakaSU")
-              echo "添加 BakaSU..."
-              curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash $BRANCH
-              # 内核侧 KernelSU 检出到官方最新上传 Manager 构建的同一提交
-              #（Kbuild 以 30700 + git 提交数 计算版本，与官方管理器 versionCode 同源同值），
-              # 保证内核 KSU 版本与拉取的管理器安装包严格一致
-              if [ -n "$KSU_COMMIT" ]; then
-                if ! git -C KernelSU checkout --detach "$KSU_COMMIT" 2>/dev/null; then
-                  git -C KernelSU fetch origin "$KSU_COMMIT"
-                  git -C KernelSU checkout --detach "$KSU_COMMIT"
-                fi
-                if [ "$(git -C KernelSU rev-parse HEAD)" != "$KSU_COMMIT" ]; then
-                  echo "::error::KernelSU 检出官方构建提交 $KSU_COMMIT 失败，无法对齐管理器版本"
-                  exit 1
-                fi
-                echo "KernelSU 已检出到官方上传构建提交 $KSU_COMMIT (KSU 版本 $((30700 + $(git -C KernelSU rev-list --count HEAD))))"
-              fi
-              bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU bakasu
-              ;;
-            "FinaSU")
-              echo "添加 ${{ inputs.ksu_variant }}..."
-              git clone https://github.com/LyraVoid/FinaSU.git KernelSU
-              # 内核侧检出到 get-manager 选定的提交：正式通道为 Release 标签提交，
-              # 最新通道为 build-manager.yml 最新构建提交；Kbuild 以 30000 + git
-              # 提交数计算版本，与对应管理器 versionCode 同源同值
-              if [ -n "$KSU_COMMIT" ]; then
-                if ! git -C KernelSU checkout --detach "$KSU_COMMIT" 2>/dev/null; then
-                  git -C KernelSU fetch origin "$KSU_COMMIT"
-                  git -C KernelSU checkout --detach "$KSU_COMMIT"
-                fi
-                if [ "$(git -C KernelSU rev-parse HEAD)" != "$KSU_COMMIT" ]; then
-                  echo "::error::KernelSU 检出官方构建提交 $KSU_COMMIT 失败，无法对齐管理器版本"
-                  exit 1
-                fi
-                echo "KernelSU 已检出到官方上传构建提交 $KSU_COMMIT (KSU 版本 $((30000 + $(git -C KernelSU rev-list --count HEAD))))"
-              fi
-              # FinaSU 自带的 kernel/setup.sh 仍克隆上游 tiann/KernelSU，此处手动完成
-              # in-tree 集成：软链驱动目录并挂载 Makefile / Kconfig
-              DRIVER_DIR="$KERNEL_ROOT/common/drivers"
-              ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "$KERNEL_ROOT/KernelSU/kernel")" "$DRIVER_DIR/kernelsu"
-              grep -q "obj-.*CONFIG_KSU.*kernelsu/" "$DRIVER_DIR/Makefile" || \
-                echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$DRIVER_DIR/Makefile"
-              if ! grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"; then
-                sed -i "/endmenu/i source \"drivers/kernelsu/Kconfig\"" "$DRIVER_DIR/Kconfig"
-              fi
-              # SUSFS 场景：上游已树内原生集成，驱动侧无需补丁，
-              # 由 scripts/susfs_fixes/apply.sh 统一校验并应用内核侧主补丁
-
-              # 将 FinaSU 官方管理器签名证书注入内核第二信任槽（EXPECTED_SIZE2/HASH2）。
-              # 不注入时内核仅信任上游 KernelSU 默认槽，官方 KernelSU 管理器会抢占
-              # manager 身份，FinaSU 管理器显示"未安装"。
-              if [ -z "$KSU_CERT_SIZE" ] || [ -z "$KSU_CERT_HASH" ]; then
-                echo "管理器证书未由 get-manager 传入，回退到 FinaSU 最新 Release APK 提取..."
-                REL_APK=$(mktemp -d)/manager.apk
-                REL_JSON=""
-                for ATTEMPT in 1 2 3; do
-                  REL_JSON=$(curl -s --fail --max-time 30 \
-                    "https://api.github.com/repos/LyraVoid/FinaSU/releases/latest") \
-                    && [ -n "$REL_JSON" ] && break
-                  echo "获取 Release 信息失败，重试 ($ATTEMPT/3)..."
-                  sleep 5
-                done
-                REL_URL=$(printf '%s' "$REL_JSON" | python3 -c \
-                  "import json,sys; d=json.load(sys.stdin); print(next(a['browser_download_url'] for a in d.get('assets',[]) if a['name'].endswith('.apk')))" 2>/dev/null || true)
-                if [ -z "$REL_URL" ]; then
-                  echo "::error::无法获取 FinaSU 管理器签名证书：get-manager 未传入且最新 Release 中没有 APK 资产，FinaSU 管理器将无法被内核识别"
-                  exit 1
-                fi
-                curl -sL --fail --retry 3 --max-time 300 -o "$REL_APK" "$REL_URL" || {
-                  echo "::error::下载 FinaSU Release APK 失败，无法提取管理器签名证书"
-                  exit 1
-                }
-                CERT_INFO=$(python3 "$GITHUB_WORKSPACE/scripts/finasu_compat/extract_manager_cert.py" "$REL_APK" | head -n1)
-                KSU_CERT_SIZE=$(echo "$CERT_INFO" | awk '{print $1}')
-                KSU_CERT_HASH=$(echo "$CERT_INFO" | awk '{print $2}')
-              fi
-              if [ -z "$KSU_CERT_SIZE" ] || [ -z "$KSU_CERT_HASH" ]; then
-                echo "::error::FinaSU 管理器签名证书提取失败，FinaSU 管理器将无法被内核识别"
-                exit 1
-              fi
-              echo "注入 FinaSU 管理器签名证书到内核第二信任槽: size=$KSU_CERT_SIZE sha256=$KSU_CERT_HASH"
-              awk -v size="$KSU_CERT_SIZE" -v hash="$KSU_CERT_HASH" '
-                !done && /^ccflags-y \+= -DEXPECTED_HASH=/ {
-                  print
-                  print "# injected by GKI_FinaSU_SUSFS: trust the official FinaSU manager via the second signature slot"
-                  print "KSU_EXPECTED_SIZE2 := " size
-                  print "KSU_EXPECTED_HASH2 := " hash
-                  print "KSU_SECOND_SIGNATURE_RELEASE := 1"
-                  done = 1
-                  next
-                }
-                { print }
-              ' KernelSU/kernel/Kbuild > KernelSU/kernel/Kbuild.new && mv KernelSU/kernel/Kbuild.new KernelSU/kernel/Kbuild
-              grep -q "^KSU_EXPECTED_SIZE2 := " KernelSU/kernel/Kbuild \
-                && grep -q "^KSU_EXPECTED_HASH2 := " KernelSU/kernel/Kbuild \
-                && grep -q "^KSU_SECOND_SIGNATURE_RELEASE := 1" KernelSU/kernel/Kbuild \
-                || { echo "::error::Kbuild 注入失败（锚点行缺失，FinaSU 上游 Kbuild 结构可能已变化）"; exit 1; }
-              # 与 SukiSU-Nova/BakaSU 一致：内核完整版本的 @<branch> 固定为品牌名
-              # （CI 检出的是 detached 提交，abbrev-ref 显示 @HEAD）；
-              # 必须在上方证书注入（awk 重写 Kbuild）之后调用
-              bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU finasu
-              ;;
-            *)
-              echo "未知变体: ${{ inputs.ksu_variant }}" >&2
-              exit 1
-              ;;
-          esac
-
-          if [ -d "KernelSU/.git" ]; then
-            KSU_LATEST_COMMIT_DATE=$(git -C KernelSU log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
-            echo "KSU_LATEST_COMMIT_DATE=$KSU_LATEST_COMMIT_DATE" >> $GITHUB_ENV
-          else
-            echo "KSU_LATEST_COMMIT_DATE=未知" >> $GITHUB_ENV
-          fi
-
-      # 在内核源码和 KSU 准备完成后再获取 SUSFS，避免在前期集中拉取。
-      - name: 克隆 SUSFS 源码
+      - name: 获取 SUSFS 源码
         if: env.ENABLE_SUSFS == 'true'
-        run: |
-          set -euo pipefail
-
-          clone_susfs() {
-            local repository="$1" rc
-            rm -rf -- susfs4ksu || return 1
-            if git clone "$repository" -b "$SUSFS_BRANCH" susfs4ksu; then
-              return 0
-            else
-              rc=$?
-            fi
-            rm -rf -- susfs4ksu || return 1
-            return "$rc"
-          }
-
-          clone_susfs_with_retry() {
-            local attempt delay rc=1
-            for attempt in 1 2 3 4 5; do
-              echo "克隆 $1（第 $attempt/5 次）..."
-              if clone_susfs "$1"; then
-                return 0
-              else
-                rc=$?
-              fi
-              if [ "$attempt" -lt 5 ]; then
-                delay=$((15 * (1 << (attempt - 1)) + RANDOM % 10))
-                echo "::warning::克隆 $1 失败（退出码 $rc），${delay} 秒后重试"
-                sleep "$delay" || return 1
-              fi
-            done
-            return "$rc"
-          }
-
-          # 克隆失败直接报错，避免遗漏所选功能后继续构建。
-          susfs_clone_failed() {
-            echo "::error::无法获取 SUSFS 分支 $1"
-            exit 1
-          }
-
-          SUSFS_BRANCH="gki-${{ inputs.android_version }}-${{ inputs.kernel_version }}"
-          if [ "$SUSFS_BRANCH" = "gki-android17-6.18" ]; then
-            SUSFS_REPO="https://github.com/LingLuo17/susfs4ksu.git"
-          else
-            SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
-          fi
-          echo "克隆 SUSFS (分支: $SUSFS_BRANCH, 仓库: $SUSFS_REPO)..."
-          clone_susfs_with_retry "$SUSFS_REPO" \
-            || susfs_clone_failed "$SUSFS_BRANCH"
-
-          CONFIG_FILE="config/config"
-          if [ -f "$CONFIG_FILE" ]; then
-            CUSTOM_ENABLED=$(grep "^custom=" "$CONFIG_FILE" | cut -d'=' -f2 || true)
-            if [ "$CUSTOM_ENABLED" == "true" ]; then
-              CUSTOM_COMMIT=$(grep "^${SUSFS_BRANCH}=" "$CONFIG_FILE" | cut -d'=' -f2 || true)
-              if [ -n "$CUSTOM_COMMIT" ]; then
-                echo "切换 SUSFS 到自定义提交: $CUSTOM_COMMIT"
-                git -C susfs4ksu checkout "$CUSTOM_COMMIT"
-              fi
-            fi
-          fi
-          echo "SUSFS 实际提交: $(git -C susfs4ksu rev-parse HEAD)"
-          SUSFS_LATEST_COMMIT_DATE=$(git -C susfs4ksu log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
-          echo "SUSFS_LATEST_COMMIT_DATE=$SUSFS_LATEST_COMMIT_DATE" >> "$GITHUB_ENV"
-          echo "SUSFS 仓库最新提交日期: $SUSFS_LATEST_COMMIT_DATE"
-
-          # KernelSU-Next 使用 pershoot dev-susfs 驱动，按 WildKernels 方案叠加 pershoot 的 SUSFS 兼容修正
-          if [ "${{ inputs.ksu_variant }}" = "KernelSU-Next" ]; then
-            git -C susfs4ksu config user.name "LingLuo17"
-            git -C susfs4ksu config user.email "LingLuo17@users.noreply.github.com"
-            PERSHOOT_SUSFS_FETCHED=0
-            for attempt in 1 2 3 4 5; do
-              if git -C susfs4ksu fetch https://gitlab.com/pershoot/susfs4ksu.git \
-                  c295ff24c3108934d1ed800510d62a8724ee2925 \
-                  08cbf196246bfec6844beaaf89073a5b49df2895 \
-                  2e6b9936e3ab100c21b76f708f1076f95112836e; then
-                PERSHOOT_SUSFS_FETCHED=1
-                break
-              fi
-              sleep 5
-            done
-            if [ "$PERSHOOT_SUSFS_FETCHED" != "1" ]; then
-              echo "::error::无法获取 KernelSU-Next 所需的 pershoot SUSFS 兼容提交"
-              exit 1
-            fi
-            git -C susfs4ksu cherry-pick c295ff24c3108934d1ed800510d62a8724ee2925
-            git -C susfs4ksu cherry-pick 08cbf196246bfec6844beaaf89073a5b49df2895
-            git -C susfs4ksu cherry-pick 2e6b9936e3ab100c21b76f708f1076f95112836e
-          fi
+        env:
+          SUSFS_REFS: ${{ inputs.susfs_refs }}
+        run: bash scripts/susfs_fixes/checkout.sh
 
       - name: 计算 AnyKernel3 命名版本
-        working-directory: ${{ env.KERNEL_ROOT }}
+        env:
+          KSU_MODE: ${{ inputs.ksu_mode }}
+          KSU_COMMIT: ${{ inputs.ksu_commit }}
         run: |
-          KSU_VERSION=""
-          if [ -n "${{ inputs.ksu_commit }}" ]; then
-            if [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ] && [[ "${SUKISU_MAIN_COMMIT_COUNT:-}" =~ ^[0-9]+$ ]]; then
-              KSU_COUNT="$SUKISU_MAIN_COMMIT_COUNT"
-            elif [ -d KernelSU/.git ]; then
-              KSU_COUNT=$(git -C KernelSU rev-list --count "${{ inputs.ksu_commit }}" 2>/dev/null || echo "")
-            else
-              KSU_COUNT=""
-            fi
-            if [ -n "$KSU_COUNT" ]; then
-              case "${{ inputs.ksu_variant }}" in
-                SukiSU-Nova) KSU_VERSION=$((30000 + KSU_COUNT + 996)) ;;
-                BakaSU) KSU_VERSION=$((30700 + KSU_COUNT)) ;;
-                FinaSU|KernelSU|KernelSU-Next) KSU_VERSION=$((30000 + KSU_COUNT)) ;;
-              esac
-            fi
-          fi
-          if [ "${{ inputs.ksu_mode }}" = "禁用KSU" ]; then
-            AK3_NAME="KSU-free-${CONFIG}"
-          elif [ -n "$KSU_VERSION" ]; then
-            AK3_NAME="${{ inputs.ksu_variant }}-${KSU_VERSION}-${CONFIG}"
+          if [[ "$KSU_MODE" == 禁用KSU ]]; then
+            AK3_NAME="KSU-free-$CONFIG"
+          elif [[ -n "$KSU_COMMIT" && -n "$KSU_BUILD_VERSION" ]]; then
+            AK3_NAME="$KSU_VARIANT-$KSU_BUILD_VERSION-$CONFIG"
           else
-            AK3_NAME="${{ inputs.ksu_variant }}_kernel-${CONFIG}"
+            AK3_NAME="${KSU_VARIANT}_kernel-$CONFIG"
           fi
-          echo "AK3_NAME=$AK3_NAME" >> $GITHUB_ENV
+          echo "AK3_NAME=$AK3_NAME" >> "$GITHUB_ENV"
           echo "AnyKernel3 命名: $AK3_NAME"
-
-      # FinaSU 的内核侧 SUSFS 集成已并入 scripts/susfs_fixes/apply.sh：
-      # 上游自 5b83330b（2026-10-23）起树内原生集成 SUSFS，与 SukiSU-Nova/BakaSU
-      # 同为「驱动侧不打补丁」形态，由「应用 SUSFS 补丁」步骤统一校验并应用
-
-      # SukiSU-Nova 的 builtin 分支（内建+SUSFS 产品线）与 main 分支相互独立，
-      # 官方管理器 APK 始终按 main 分支构建。main 抬升
-      # KERNEL_SU_UAPI_VERSION 时（如 3b60791 UAPI 6 新增
-      # KSU_IOCTL_LOOKUP_SYMBOLS + KSU_GET_INFO_FLAG_PREINIT），builtin
-      # 检出内核 UAPI 落后于管理器，首页报"需要更新内核"
-      # （Natives.kt: managerUAPIVersion > kernelUAPIVersion）。
-      # 此步骤动态同步：读取官方 main 的 uapi/supercall.h，把缺失常量/结构
-      # 按 main 原文移植进 builtin 检出并抬升 UAPI 号，UAPI >= 6 时附带
-      # 注入 LOOKUP_SYMBOLS 处理器 + symbol_resolver 内核侧能力；
-      # builtin 的 UAPI 不低于 main 时直接跳过（当前两者均为 UAPI 6），
-      # 保留以便 main 再次抬升时自动补齐。
-      - name: 同步 SukiSU-Nova 内核 UAPI 版本（对齐官方管理器）
-        if: inputs.ksu_variant == 'SukiSU-Nova' && inputs.ksu_mode != '禁用KSU'
-        working-directory: ${{ env.KERNEL_ROOT }}
-        run: bash "$GITHUB_WORKSPACE/scripts/sukisu_uapi_sync/sync.sh" KernelSU
 
       - name: 应用 SUSFS 补丁
         if: env.ENABLE_SUSFS == 'true'
         working-directory: ${{ env.KERNEL_ROOT }}
         env:
-          ANDROID_VERSION: ${{ inputs.android_version }}
-          KERNEL_VERSION: ${{ inputs.kernel_version }}
-          KSU_VARIANT: ${{ inputs.ksu_variant }}
           OS_PATCH_LEVEL: ${{ inputs.os_patch_level }}
           SUB_LEVEL: ${{ inputs.sub_level }}
         run: bash "$GITHUB_WORKSPACE/scripts/susfs_fixes/apply.sh"
@@ -1185,7 +747,9 @@ jobs:
 
           ntsync_has_lockdep_api() {
             grep -q 'define lockdep_assert(' include/linux/lockdep.h &&
-              grep -q 'LOCK_STATE_NOT_HELD' include/linux/lockdep.h
+              grep -q 'LOCK_STATE_UNKNOWN' include/linux/lockdep.h &&
+              grep -q 'LOCK_STATE_NOT_HELD' include/linux/lockdep.h &&
+              grep -q 'LOCK_STATE_HELD' include/linux/lockdep.h
           }
 
           # 6.12 主线已带 NTSYNC 源码，但 Kconfig 里标了 depends on BROKEN，
@@ -1613,10 +1177,10 @@ jobs:
             echo "[*] ${AVER}-${KVER} 无 BBRv3 backport，使用 BBR v1"
           fi
 
-          # 5.15.41 等旧内核缺少 tcp_snd_cwnd accessors（新 5.15 已回移），
-          # BBRv3 补丁默认依赖它们；仅在缺失时补齐。
-          if [ -n "$BBR3_PATCH" ] && ! grep -q 'tcp_snd_cwnd' include/net/tcp.h; then
-            python3 "$GITHUB_WORKSPACE/scripts/net_compat/add_tcp_snd_cwnd.py" \
+          # 旧 5.15 分支缺少 tcp_snd_cwnd accessors。兼容脚本会完整检查两个 helper，
+          # 已有完整实现时不修改，只有单个符号时会明确失败，避免静默跳过。
+          if [ -n "$BBR3_PATCH" ]; then
+            bash "$GITHUB_WORKSPACE/scripts/net_compat/add_tcp_snd_cwnd.sh" \
               || net_fail "旧内核 tcp_snd_cwnd 兼容处理失败"
           fi
 
@@ -1796,16 +1360,7 @@ jobs:
             echo "CONFIG_KSU=y" >> "$DEFCONFIG"
           fi
 
-          # SukiSU-Nova builtin 的 ksu_avc_has_perm_compat 依赖 KSU_COMPAT_HAS_SELINUX_STATE，
-          # 但 6.6+ 的 avc_has_perm 已去掉 &selinux_state 参数（struct selinux_state 仍存在，
-          # 仅供其他用途），因此按版本判断，与 main 分支一致。
-          if [ "${{ inputs.ksu_variant }}" == "SukiSU-Nova" ]; then
-            UTIL_H="KernelSU/kernel/include/util.h"
-            if [ -f "$UTIL_H" ] && grep -q 'avc_has_perm(&selinux_state, __VA_ARGS__)' "$UTIL_H"; then
-              sed -i -E 's|^#if defined\(KSU_COMPAT_HAS_SELINUX_STATE\)$|#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0) \&\& defined(KSU_COMPAT_HAS_SELINUX_STATE)|' "$UTIL_H"
-              echo "已修正 SukiSU-Nova builtin 的 ksu_avc_has_perm_compat 版本守卫"
-            fi
-
+          if [[ "$KSU_VARIANT" == SukiSU-Nova ]]; then
             # builtin unity 构建在非 debug 配置下强制 -g0；内核启用 gendwarfksyms 时
             # core/init.o 必须仍有 DWARF，否则在 drivers/kernelsu 处中断编译。
             # 同时 cflags.mk 在 Clang 19+ 会追加 -std=gnu23/-std=gnu2y，使 C23 原生 bool
@@ -1823,17 +1378,6 @@ jobs:
                 sed -i -E '/^[[:space:]]*CFLAGS_core\/init\.o[[:space:]]*\+=[[:space:]]*\$\(call cc-option,[[:space:]]*-std=gnu(17|2[3xy])\)/d' "$CFLAGS_MK"
                 echo "已将 SukiSU-Nova unity 对象 C 标准限制为 gnu11（避免 C23 bool 触发 BTF 重复类型 ID）"
               fi
-            fi
-          fi
-
-          # SukiSU-Nova main 分支把 KSU_SUSFS 的 Kconfig 默认值设为 y；未集成 SUSFS
-          # （选择了禁用 SUSFS）
-          # 时必须显式关闭，否则 kernel_includes.h 会引用不存在的 <linux/susfs.h>
-          # 导致编译失败。仅在 KernelSU 源码确实声明该选项时写入，避免 fragment 校验失败。
-          if { [ "${{ inputs.ksu_variant }}" = "SukiSU-Nova" ] || [ "${{ inputs.ksu_variant }}" = "KernelSU-Next" ]; } \
-            && [ "${{ inputs.ksu_mode }}" != "禁用KSU" ] && [ "$ENABLE_SUSFS" != "true" ]; then
-            if grep -qsE '^[[:space:]]*config[[:space:]]+KSU_SUSFS([[:space:]]|$)' KernelSU/kernel/Kconfig; then
-              echo "# CONFIG_KSU_SUSFS is not set" >> "$DEFCONFIG"
             fi
           fi
 
@@ -1865,20 +1409,6 @@ jobs:
             fi
           fi
 
-          # FinaSU + SUSFS：选择 SUSFS Inline hook 后端；匹配的 50_add 补丁
-          # 提供直接 ksu_handle_* 调用点，FinaSU Kbuild 会在编译期校验。
-          # 若当前内核/补丁缺少 hook 点，回退 Tracepoint，避免编译失败。
-          if [ "${{ inputs.ksu_variant }}" == "FinaSU" ] && [ "$ENABLE_SUSFS" == "true" ]; then
-            chmod +x KernelSU/kernel/tools/check_susfs_inline.sh 2>/dev/null || true
-            if grep -q '^config KSU_HOOK_SUSFS_INLINE' KernelSU/kernel/Kconfig 2>/dev/null \
-              && bash KernelSU/kernel/tools/check_susfs_inline.sh common >/dev/null 2>&1; then
-              echo "CONFIG_KSU_HOOK_SUSFS_INLINE=y" >> "$DEFCONFIG"
-              echo "FinaSU: 已选择 SUSFS Inline hook 后端"
-            else
-              echo "::warning title=SUSFS Inline 回退::当前内核缺少内联 hook 调用点，回退到 Tracepoint 后端"
-            fi
-          fi
-
           if [ "${{ inputs.kernel_version }}" == "5.15" ]; then
             # kallsyms_on_each_symbol 仅在 LIVEPATCH 下编译，导致旧版 5.15 链接失败
             KALLSYMS_C="./common/kernel/kallsyms.c"
@@ -1893,24 +1423,10 @@ jobs:
 
           [ -f ./common/build.config.gki ] && sed -i 's/check_defconfig//' ./common/build.config.gki
 
-      - name: 添加 SUSFS 配置
-        if: env.ENABLE_SUSFS == 'true'
-        run: |
-          cat >> "$DEFCONFIG" << 'EOF'
-          CONFIG_KSU_SUSFS=y
-          CONFIG_KSU_SUSFS_SUS_PATH=y
-          CONFIG_KSU_SUSFS_SUS_MOUNT=y
-          CONFIG_KSU_SUSFS_SUS_KSTAT=y
-          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-          CONFIG_KSU_SUSFS_ENABLE_LOG=y
-          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
-          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
-          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
-          CONFIG_KSU_SUSFS_SUS_MAP=y
-          EOF
-          if grep -qsE '^[[:space:]]*config[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:space:]]|$)' "$KERNEL_ROOT/KernelSU/kernel/Kconfig"; then
-            echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >> "$DEFCONFIG"
-          fi
+      - name: 配置 SUSFS
+        if: inputs.ksu_mode != '禁用KSU'
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: bash "$GITHUB_WORKSPACE/scripts/susfs_fixes/configure.sh"
 
       - name: 配置内核名称
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -2021,6 +1537,35 @@ jobs:
             fi
           fi
           
+      - name: 准备 Bazel 配置片段
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          set -euo pipefail
+          if [ -f build/build.sh ]; then
+            echo "当前使用 build.sh，跳过 Bazel fragment"
+            exit 0
+          fi
+          if [ ! -f "$DEFCONFIG.orig" ] || [ ! -f "$DEFCONFIG" ]; then
+            echo "::error::生成 Bazel fragment 所需的 defconfig 文件缺失"
+            exit 1
+          fi
+
+          FRAG=common/arch/arm64/configs/ksu.fragment
+          mkdir -p "$(dirname "$FRAG")"
+          : > "$FRAG"
+          set +e
+          diff "$DEFCONFIG.orig" "$DEFCONFIG" \
+            | awk 'index($0, "> ") == 1 { sub(/^> /, ""); sub(/^[[:space:]]*/, ""); print }' > "$FRAG"
+          DIFF_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$DIFF_STATUS" -gt 1 ]; then
+            echo "::error::比较 defconfig 失败，无法生成 Bazel fragment"
+            exit "$DIFF_STATUS"
+          fi
+          cp "$DEFCONFIG.orig" "$DEFCONFIG"
+          echo "已固定生成 Bazel fragment，供所有超时重试复用"
+          cat "$FRAG"
+
       - name: 编译内核
         id: compile_kernel
         uses: nick-fields/retry@v4
@@ -2062,12 +1607,9 @@ jobs:
 
               if [ -f "build/build.sh" ]; then
                 LTO=thin BUILD_CONFIG=common/build.config.gki.aarch64 build/build.sh CC="/usr/bin/ccache clang" || exit 1
-                strings "out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/dist/Image" | grep 'Linux version'
+                KERNEL_DIST="$KERNEL_ROOT/out/$ANDROID_VERSION-$KERNEL_VERSION/dist"
               else
-                # 提取 gki_defconfig 修改到 fragment，避免 bazel trim 检查失败
                 FRAG="common/arch/arm64/configs/ksu.fragment"
-                diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
-                cp "$DEFCONFIG.orig" "$DEFCONFIG"
                 echo "=== KSU Fragment 内容 ==="
                 cat "$FRAG"
                 echo "========================="
@@ -2082,8 +1624,19 @@ jobs:
                   LTO_FLAG="--lto=none"
                 fi
                 tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
-                strings ./bazel-bin/common/kernel_aarch64/Image | grep 'Linux version'
+                KERNEL_DIST="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
               fi
+
+              strings "$KERNEL_DIST/Image" | grep 'Linux version' || exit 1
+              if [[ "$ENABLE_SUSFS" == true ]]; then
+                # 从即将打包的 Image 读取实际生效的配置，不接受 defconfig 或 fragment。
+                if ! sh common/scripts/extract-ikconfig "$KERNEL_DIST/Image" > "$LOG_DIR/kernel.config"; then
+                  echo "::error::无法从 Image 提取最终内核配置，停止打包"
+                  exit 1
+                fi
+                python3 "$GITHUB_WORKSPACE/scripts/susfs_fixes/inline.py" verify "$KSU_VARIANT" "$LOG_DIR/kernel.config" || exit 1
+              fi
+              echo "KERNEL_DIST=$KERNEL_DIST" >> "$GITHUB_ENV"
 
               echo "当前 KSU 最新提交日期: ${KSU_LATEST_COMMIT_DATE}"
               echo "当前 SUSFS 最新提交日期: ${SUSFS_LATEST_COMMIT_DATE:-未启用}"
@@ -2138,17 +1691,8 @@ jobs:
       - name: 准备 Boot 镜像
         run: |
           mkdir -p bootimgs
-
-          if [ "${{ inputs.android_version }}" == "android12" ] || [ "${{ inputs.android_version }}" == "android13" ]; then
-            SRC_DIR="$KERNEL_ROOT/out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/dist"
-          else
-            SRC_DIR="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
-          fi
-
-          cp "$SRC_DIR/Image" ./bootimgs/
-          cp "$SRC_DIR/Image.lz4" ./bootimgs/
-          cp "$SRC_DIR/Image" ./
-          cp "$SRC_DIR/Image.lz4" ./
+          cp "$KERNEL_DIST/Image" "$KERNEL_DIST/Image.lz4" ./bootimgs/
+          cp "$KERNEL_DIST/Image" "$KERNEL_DIST/Image.lz4" ./
           gzip -n -k -f -9 ./Image > ./Image.gz
 
       - name: 创建 AnyKernel3 压缩包
@@ -2221,14 +1765,15 @@ jobs:
           REJECTS_DIR="$GITHUB_WORKSPACE/patch-rejects"
           mkdir -p "$REJECTS_DIR"
 
-          mapfile -t REJS < <(find "$KERNEL_ROOT" -type f -name '*.rej')
+          python3 "$GITHUB_WORKSPACE/scripts/susfs_fixes/list_rejects.py" "$KERNEL_ROOT" > "$RUNNER_TEMP/rejects.txt"
+          mapfile -t REJS < "$RUNNER_TEMP/rejects.txt"
           REJ_COUNT=${#REJS[@]}
           echo "发现 $REJ_COUNT 个 .rej 文件"
           echo "REJ_COUNT=$REJ_COUNT" >> $GITHUB_ENV
 
           if [ "$REJ_COUNT" -gt 0 ]; then
-            for REJ in "${REJS[@]}"; do
-              REL="${REJ#"$KERNEL_ROOT"/}"
+            for REL in "${REJS[@]}"; do
+              REJ="$KERNEL_ROOT/$REL"
               DEST="$REJECTS_DIR/$REL"
               mkdir -p "$(dirname "$DEST")"
               cp "$REJ" "$DEST"

@@ -25,9 +25,15 @@
 #include <linux/bug.h>
 #include <linux/lockdep.h>
 
-#ifndef LOCK_STATE_NOT_HELD
+#ifndef LOCK_STATE_UNKNOWN
 #define LOCK_STATE_UNKNOWN	(-1)
+#endif
+
+#ifndef LOCK_STATE_NOT_HELD
 #define LOCK_STATE_NOT_HELD	0
+#endif
+
+#ifndef LOCK_STATE_HELD
 #define LOCK_STATE_HELD		1
 #endif
 

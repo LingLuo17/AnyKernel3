@@ -194,6 +194,7 @@ jobs:
     with:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
+      susfs_refs: ${{ needs.get-manager.outputs.susfsRefs }}
       ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
       ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
@@ -222,6 +223,7 @@ jobs:
     with:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
+      susfs_refs: ${{ needs.get-manager.outputs.susfsRefs }}
       ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
       ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
@@ -250,6 +252,7 @@ jobs:
     with:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
+      susfs_refs: ${{ needs.get-manager.outputs.susfsRefs }}
       ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
       ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
@@ -278,6 +281,7 @@ jobs:
     with:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
+      susfs_refs: ${{ needs.get-manager.outputs.susfsRefs }}
       ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
       ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
@@ -306,6 +310,7 @@ jobs:
     with:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
+      susfs_refs: ${{ needs.get-manager.outputs.susfsRefs }}
       ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
       ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
@@ -334,6 +339,7 @@ jobs:
     with:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
+      susfs_refs: ${{ needs.get-manager.outputs.susfsRefs }}
       ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
       ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
@@ -362,6 +368,7 @@ jobs:
     with:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
+      susfs_refs: ${{ needs.get-manager.outputs.susfsRefs }}
       ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
       ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
@@ -390,6 +397,7 @@ jobs:
     with:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       build_channel: ${{ inputs.build_channel }}
+      susfs_refs: ${{ needs.get-manager.outputs.susfsRefs }}
       ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
       ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
       ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
@@ -565,24 +573,12 @@ jobs:
       - name: 设置显示名称
         env:
           KSU_MODE: ${{ inputs.ksu_mode }}
+          VARIANT: ${{ inputs.kernelsu_variant }}
         run: |
           echo "KSU_MODE=$KSU_MODE" >> "$GITHUB_ENV"
-          # KSU 显示名称
-          case "${{ inputs.kernelsu_variant }}" in
-            "SukiSU-Nova")    KSU_NAME="SukiSU-Nova" ;;
-            "BakaSU")  KSU_NAME="BakaSU" ;;
-            "FinaSU")  KSU_NAME="FinaSU" ;;
-            "KernelSU") KSU_NAME="KernelSU" ;;
-            "KernelSU-Next") KSU_NAME="KernelSU-Next" ;;
-          esac
-          echo "KSU_NAME=$KSU_NAME" >> $GITHUB_ENV
-
-          # 版本信息（内核侧已对齐官方上传构建时，实际内核 KSU 版本 = managerVer，
-          # managerVer 为空（管理器拉取失败）时回退 ksuVer）
-          KSU_VER="${{ needs.get-manager.outputs.managerVer }}"
-          if [ -z "$KSU_VER" ]; then
-            KSU_VER="${{ needs.get-manager.outputs.ksuVer }}"
-          fi
+          KSU_NAME="$VARIANT"
+          echo "KSU_NAME=$KSU_NAME" >> "$GITHUB_ENV"
+          KSU_VER="${{ needs.get-manager.outputs.managerVer || needs.get-manager.outputs.ksuVer }}"
           SUS_VER="${{ needs.get-manager.outputs.susVer }}"
           echo "KSU_VER=$KSU_VER" >> $GITHUB_ENV
           echo "SUS_VER=$SUS_VER" >> $GITHUB_ENV
@@ -615,7 +611,6 @@ jobs:
           # NoMount 挂载元模块
           echo "NOMOUNT_STATUS=${{ inputs.use_nomount && '启用' || '未开启' }}" >> $GITHUB_ENV
 
-          echo "CHANNEL_TAG=${{ needs.get-manager.outputs.channelTag }}" >> $GITHUB_ENV
           echo "CHANNEL_NAME=${{ inputs.build_channel }}" >> $GITHUB_ENV
 
           # 发布标题与正文标题
@@ -668,103 +663,28 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      # ==================== 确定 KSU 引用 ====================
-      # 根据实际构建逻辑确定 KernelSU 上游引用
-      - name: 确定 KSU 引用
-        if: inputs.ksu_mode != '禁用KSU'
-        run: |
-          case "${{ inputs.kernelsu_variant }}" in
-            "SukiSU-Nova")
-              if [ "${{ inputs.ksu_mode }}" = "关闭" ]; then
-                BRANCH="builtin"
-              else
-                BRANCH="main"
-              fi
-              ;;
-            "BakaSU") BRANCH="main" ;;
-            "FinaSU") BRANCH="master" ;;
-            "KernelSU") BRANCH="main" ;;
-            "KernelSU-Next") BRANCH="dev" ;;
-            *) echo "错误: 未知变体" >&2; exit 1 ;;
-          esac
-          echo "KSU_BRANCH=$BRANCH" >> $GITHUB_ENV
-
-      # ==================== 获取 KernelSU 提交信息 ====================
-      # 获取当前使用的 KernelSU 版本的 Git 提交信息
       - name: 获取 KernelSU 提交信息
         if: inputs.ksu_mode != '禁用KSU'
         env:
+          VARIANT: ${{ inputs.kernelsu_variant }}
           MANAGER_COMMIT: ${{ needs.get-manager.outputs.ksuCommit }}
         run: |
-          case "${{ inputs.kernelsu_variant }}" in
-            "SukiSU-Nova") REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"; REPO_URL2="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU" ;;
-            "BakaSU") REPO_URL="https://github.com/Baka-SU/BakaSU.git"; REPO_URL2="https://github.com/Baka-SU/BakaSU" ;;
-            "FinaSU") REPO_URL="https://github.com/LyraVoid/FinaSU.git"; REPO_URL2="https://github.com/LyraVoid/FinaSU" ;;
-            "KernelSU") REPO_URL2="https://github.com/tiann/KernelSU"; REPO_URL="$REPO_URL2.git" ;;
-            "KernelSU-Next") REPO_URL2="https://github.com/KernelSU-Next/KernelSU-Next"; REPO_URL="$REPO_URL2.git" ;;
-          esac
-
-          if [ -z "${KSU_REF:-}" ] && [[ "$MANAGER_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
-            KSU_REF="$MANAGER_COMMIT"
-            KSU_URL="$REPO_URL2/commit/$KSU_REF"
+          source_info=$(python3 scripts/ksu_manager.py "$VARIANT" --source)
+          read -r repo branch <<< "$source_info"
+          if [[ "$VARIANT" == SukiSU-Nova && "$KSU_MODE" == 关闭 ]]; then branch=builtin; fi
+          sha=$MANAGER_COMMIT
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            sha=$(git ls-remote "$repo.git" "refs/heads/$branch" | awk '{print $1}')
           fi
-
-          if [ -z "${KSU_REF:-}" ] && [ -n "${CHANNEL_TAG:-}" ]; then
-            # 正式通道：取 Release 标签指向的提交（annotated tag 优先解引用）
-            COMMIT_HASH=$(git ls-remote $REPO_URL "refs/tags/${CHANNEL_TAG}^{}" | awk '{ print $1 }')
-            if [ -z "$COMMIT_HASH" ]; then
-              COMMIT_HASH=$(git ls-remote $REPO_URL "refs/tags/${CHANNEL_TAG}" | awk '{ print $1 }')
-            fi
-            if [ -n "$COMMIT_HASH" ]; then
-              KSU_REF=$COMMIT_HASH
-              KSU_URL="$REPO_URL2/releases/tag/$CHANNEL_TAG"
-            fi
-          fi
-
-          if [ -z "${KSU_REF:-}" ]; then
-            COMMIT_HASH=$(git ls-remote $REPO_URL refs/heads/${KSU_BRANCH:-main} | awk '{ print $1 }')
-            KSU_REF=$COMMIT_HASH
-            KSU_URL="$REPO_URL2/commit/$COMMIT_HASH"
-          fi
-
-          echo "KSU_REF=$KSU_REF" >> $GITHUB_ENV
-          echo "KSU_URL=$KSU_URL" >> $GITHUB_ENV
-
-      # ==================== 获取 SUSFS 提交信息 ====================
-      # 获取各版本 SUSFS 的 Git 提交信息
-      - name: 获取 SUSFS 提交信息
-        if: env.KSU_MODE == '关闭'
-        run: |
-          GITLAB_OWNER="simonpunk"
-          GITLAB_REPO="susfs4ksu"
-          declare -A BRANCH_MAP=(
-            ["gki_android12_5_10"]="gki-android12-5.10"
-            ["gki_android13_5_10"]="gki-android13-5.10"
-            ["gki_android13_5_15"]="gki-android13-5.15"
-            ["gki_android14_5_15"]="gki-android14-5.15"
-            ["gki_android14_6_1"]="gki-android14-6.1"
-            ["gki_android15_6_6"]="gki-android15-6.6"
-            ["gki_android16_6_12"]="gki-android16-6.12"
-          )
-          for var_name in "${!BRANCH_MAP[@]}"; do
-            branch_name="${BRANCH_MAP[$var_name]}"
-            COMMIT_HASH=$(git ls-remote https://gitlab.com/$GITLAB_OWNER/$GITLAB_REPO.git refs/heads/$branch_name | awk '{ print $1 }')
-            if [[ -n "$COMMIT_HASH" ]]; then
-              COMMIT_URL="https://gitlab.com/$GITLAB_OWNER/$GITLAB_REPO/-/commit/$COMMIT_HASH"
-              echo "COMMIT_HASH_${var_name}=$COMMIT_HASH" >> "$GITHUB_ENV"
-              echo "COMMIT_URL_${var_name}=$COMMIT_URL" >> "$GITHUB_ENV"
-            fi
-          done
-          COMMIT_HASH=$(git ls-remote https://github.com/LingLuo17/susfs4ksu.git refs/heads/gki-android17-6.18 | awk '{ print $1 }')
-          if [[ -n "$COMMIT_HASH" ]]; then
-            COMMIT_URL="https://github.com/LingLuo17/susfs4ksu/commit/$COMMIT_HASH"
-            echo "COMMIT_HASH_gki_android17_6_18=$COMMIT_HASH" >> "$GITHUB_ENV"
-            echo "COMMIT_URL_gki_android17_6_18=$COMMIT_URL" >> "$GITHUB_ENV"
-          fi
+          echo "KSU_REF=$sha" >> "$GITHUB_ENV"
+          echo "KSU_URL=$repo/commit/$sha" >> "$GITHUB_ENV"
 
       # ==================== 生成发布说明 ====================
       # 创建包含详细信息的发布说明文档
       - name: 生成发布说明
+        env:
+          SUSFS_REFS: ${{ needs.get-manager.outputs.susfsRefs }}
+          BUILD_INPUTS: ${{ toJSON(inputs) }}
         run: |
           BUILD_DATE=$(date -u '+%Y-%m-%d %H:%M UTC')
           if [[ "$KSU_REF" =~ ^[0-9a-f]{40}$ ]]; then
@@ -773,49 +693,7 @@ jobs:
             KSU_DISPLAY_REF="$KSU_REF"
           fi
 
-          build_targets=""
-          append_target() {
-            local selected="$1" label="$2"
-            if [[ "$selected" == "true" ]]; then
-              if [[ -z "$build_targets" ]]; then
-                build_targets="$label"
-              else
-                build_targets="$build_targets, $label"
-              fi
-            fi
-          }
-          append_target "${{ inputs.build_a12_5_10 || inputs.build_all }}" "Android 12 / 5.10"
-          append_target "${{ inputs.build_a13_5_10 || inputs.build_all }}" "Android 13 / 5.10"
-          append_target "${{ inputs.build_a13_5_15 || inputs.build_all }}" "Android 13 / 5.15"
-          append_target "${{ inputs.build_a14_5_15 || inputs.build_all }}" "Android 14 / 5.15"
-          append_target "${{ inputs.build_a14_6_1 || inputs.build_all }}" "Android 14 / 6.1"
-          append_target "${{ inputs.build_a15_6_6 || inputs.build_all }}" "Android 15 / 6.6"
-          append_target "${{ inputs.build_a16_6_12 || inputs.build_all }}" "Android 16 / 6.12"
-          append_target "${{ inputs.build_a17_6_18 || inputs.build_all }}" "Android 17 / 6.18"
-          if [[ -z "$build_targets" ]]; then
-            build_targets="未选择"
-          fi
-
-          : > susfs_commits.md
-          append_susfs_commit() {
-            local selected="$1" label="$2" hash="$3" url="$4"
-            if [[ "$selected" == "true" && -n "$hash" && -n "$url" ]]; then
-              printf -- '- %s: [`%s`](%s)\n' "$label" "${hash:0:7}" "$url" >> susfs_commits.md
-            fi
-          }
-          append_susfs_commit "${{ inputs.build_a12_5_10 || inputs.build_all }}" "Android 12 / 5.10" "${COMMIT_HASH_gki_android12_5_10}" "${COMMIT_URL_gki_android12_5_10}"
-          append_susfs_commit "${{ inputs.build_a13_5_10 || inputs.build_all }}" "Android 13 / 5.10" "${COMMIT_HASH_gki_android13_5_10}" "${COMMIT_URL_gki_android13_5_10}"
-          append_susfs_commit "${{ inputs.build_a13_5_15 || inputs.build_all }}" "Android 13 / 5.15" "${COMMIT_HASH_gki_android13_5_15}" "${COMMIT_URL_gki_android13_5_15}"
-          append_susfs_commit "${{ inputs.build_a14_5_15 || inputs.build_all }}" "Android 14 / 5.15" "${COMMIT_HASH_gki_android14_5_15}" "${COMMIT_URL_gki_android14_5_15}"
-          append_susfs_commit "${{ inputs.build_a14_6_1 || inputs.build_all }}" "Android 14 / 6.1" "${COMMIT_HASH_gki_android14_6_1}" "${COMMIT_URL_gki_android14_6_1}"
-          append_susfs_commit "${{ inputs.build_a15_6_6 || inputs.build_all }}" "Android 15 / 6.6" "${COMMIT_HASH_gki_android15_6_6}" "${COMMIT_URL_gki_android15_6_6}"
-          append_susfs_commit "${{ inputs.build_a16_6_12 || inputs.build_all }}" "Android 16 / 6.12" "${COMMIT_HASH_gki_android16_6_12}" "${COMMIT_URL_gki_android16_6_12}"
-          append_susfs_commit "${{ inputs.build_a17_6_18 || inputs.build_all }}" "Android 17 / 6.18" "${COMMIT_HASH_gki_android17_6_18}" "${COMMIT_URL_gki_android17_6_18}"
-          if [ "$KSU_MODE" != "关闭" ]; then
-            echo "- 本次构建未集成 SUSFS" > susfs_commits.md
-          elif [[ ! -s susfs_commits.md ]]; then
-            echo "- 未获取到本次构建对应的 SUSFS 提交信息" > susfs_commits.md
-          fi
+          build_targets=$(python3 scripts/susfs_fixes/sources.py release)
 
           cat > release_body.md << EOF
           ## GKI Kernel Release
@@ -1006,12 +884,16 @@ jobs:
             if [ ! -f "$dir/anykernel.sh" ] && ! ls "$dir"/*-AnyKernel3.zip >/dev/null 2>&1; then
               continue
             fi
-            if ! ls "$dir"*.zip >/dev/null 2>&1; then
-              (cd "$dir" && zip -r -q -9 "$(basename "$dir").zip" .)
-              echo "上传 $(basename "$dir").zip..."
-              gh release upload "$NEW_TAG" "$dir/$(basename "$dir").zip" --clobber
+            shopt -s nullglob
+            zip_files=("$dir"/*.zip)
+            if [ "${#zip_files[@]}" -eq 0 ]; then
+              ARCHIVE="$PWD/downloaded-artifacts/$(basename "$dir").zip"
+              rm -f "$ARCHIVE"
+              (cd "$dir" && zip -r -q -9 "$ARCHIVE" .)
+              echo "上传 $ARCHIVE..."
+              gh release upload "$NEW_TAG" "$ARCHIVE" --clobber
             else
-              for file in "$dir"*; do
+              for file in "$dir"/*; do
                 [ -f "$file" ] || continue
                 echo "上传 $file..."
                 gh release upload "$NEW_TAG" "$file" --clobber

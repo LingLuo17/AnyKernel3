@@ -12,7 +12,6 @@ Usage:
     python3 extract_manager_cert.py <apk> [<apk> ...]
 
 Prints one line per unique certificate:  "<size_hex> <sha256>"
-Keep in sync with the inline parser in .github/workflows/get-manager.yml.
 """
 
 import hashlib

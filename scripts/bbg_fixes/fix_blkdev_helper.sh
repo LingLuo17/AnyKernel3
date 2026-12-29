@@ -1,64 +1,116 @@
 #!/usr/bin/env bash
-# 修复 Baseband-guard blkdev_helper.c 在 Linux 6.9+ 上的编译失败
-#
-# 背景：上游 commit 1c66495 引入的 is_allowed_partition_dev_resolve() 调用
-# blkdev_get_no_open()/blkdev_put_no_open()，并只 include <linux/blkdev.h>。
-# 该 API 在 5.11~6.8 声明于 include/linux/blkdev.h（单参 blkdev_get_no_open(dev)），
-# 6.9 起移入内核私有头 block/blk.h，且 6.15 起签名变为双参
-# blkdev_get_no_open(dev, bool autoload)。在 6.9+ 上编译时声明不可见，
-# clang -Werror 报 implicit function declaration + int→指针转换错误。
-# （上游 CI main 分支在 android17-6.18 同样失败，尚无修复；baseband_guard.c /
-# tracing.c 因 include kernel_compat.h（内部已 include "blk.h"）不受影响。）
-#
-# 修复：按内核头文件实际内容检测——声明已移入 block/blk.h 时补
-# #include "blk.h"（BBG Makefile 已带 -I$(srctree)/block）并将调用改为
-# 头文件中实际存在的形态；声明仍在公共头（<=6.8 及回移分支）则不改动。
-#
-# 用法：fix_blkdev_helper.sh <内核源码根>（如 common/；默认 common/）
-set -eo pipefail
+set -euo pipefail
 
-KERNEL_SRC="${1:-common}"
+KERNEL_SRC=common
+if [ "$#" -gt 0 ]; then
+  KERNEL_SRC=$1
+fi
 BBG_C="$KERNEL_SRC/security/baseband-guard/blkdev_helper.c"
+PUBLIC_HEADER="$KERNEL_SRC/include/linux/blkdev.h"
+PRIVATE_HEADER="$KERNEL_SRC/block/blk.h"
 
 if [ ! -f "$BBG_C" ]; then
-  # 未启用 BBG 的版本没有该文件，属正常跳过，只在日志记录、不产生注解
-  echo "BBG blkdev_helper.c 不存在（$BBG_C），跳过补丁"
+  echo "BBG blkdev_helper.c not found at $BBG_C, skipped"
   exit 0
 fi
-
 if ! grep -q 'blkdev_get_no_open' "$BBG_C"; then
-  echo "BBG blkdev_helper.c 无需补丁（无 blkdev_get_no_open 调用）"
+  echo "BBG blkdev_helper.c has no blkdev_get_no_open call, skipped"
   exit 0
 fi
 
-if grep -q 'BBG_BLKDEV_COMPAT_DONE' "$BBG_C"; then
-  echo "BBG blkdev_helper.c 已打过补丁，跳过"
+api_form() {
+  awk '
+    { sub(/\r$/, ""); text = text " " $0 }
+    END {
+      if (text ~ /blkdev_get_no_open[[:space:]]*\([[:space:]]*dev_t[[:space:]]+[[:alpha:]_][[:alnum:]_]*[[:space:]]*,[[:space:]]*bool[[:space:]]+[[:alpha:]_][[:alnum:]_]*[[:space:]]*\)/) {
+        print "two"
+      } else if (text ~ /blkdev_get_no_open[[:space:]]*\([[:space:]]*dev_t[[:space:]]+[[:alpha:]_][[:alnum:]_]*[[:space:]]*\)/) {
+        print "one"
+      }
+    }
+  ' "$1"
+}
+
+API_FORM=
+PRIVATE_API=0
+if [ -f "$PUBLIC_HEADER" ]; then
+  API_FORM=$(api_form "$PUBLIC_HEADER")
+fi
+if [ -z "$API_FORM" ] && [ -f "$PRIVATE_HEADER" ]; then
+  API_FORM=$(api_form "$PRIVATE_HEADER")
+  if [ -n "$API_FORM" ]; then
+    PRIVATE_API=1
+  fi
+fi
+if [ -z "$API_FORM" ]; then
+  echo "No supported blkdev_get_no_open declaration in kernel headers, skipped"
   exit 0
 fi
 
-# 声明仍在公共头 include/linux/blkdev.h（<=6.8 及部分回移分支）：无需修改
-if grep -q 'blkdev_get_no_open' "$KERNEL_SRC/include/linux/blkdev.h" 2>/dev/null; then
-  echo "BBG blkdev_helper.c 无需补丁（blkdev_get_no_open 声明在公共头）"
+if ! perl -0ne '
+  while (/\bblkdev_get_no_open\s*\(([^()]*)\)/sg) {
+    my $args = $1;
+    $args =~ s/\s+/ /g;
+    $args =~ s/^ | $//g;
+    exit 1 unless $args eq "dev" || $args eq "dev, true";
+  }
+' "$BBG_C"; then
+  echo "Unsupported blkdev_get_no_open call in $BBG_C" >&2
+  exit 1
+fi
+
+NEEDS_CALL=0
+if [ "$API_FORM" = two ] && grep -Pzoq 'blkdev_get_no_open\s*\(\s*dev\s*\)' "$BBG_C"; then
+  NEEDS_CALL=1
+elif [ "$API_FORM" = one ] && grep -Pzoq 'blkdev_get_no_open\s*\(\s*dev\s*,\s*true\s*\)' "$BBG_C"; then
+  NEEDS_CALL=1
+fi
+
+NEEDS_INCLUDE=0
+if [ "$PRIVATE_API" -eq 1 ] && ! grep -Eq '^[[:space:]]*#[[:space:]]*include[[:space:]]*"blk\.h"' "$BBG_C"; then
+  if ! grep -Eq '^[[:space:]]*#[[:space:]]*include[[:space:]]*<linux/blkdev\.h>' "$BBG_C"; then
+    echo 'Cannot add private API include because linux/blkdev.h is missing' >&2
+    exit 1
+  fi
+  NEEDS_INCLUDE=1
+fi
+
+if [ "$NEEDS_CALL" -eq 0 ] && [ "$NEEDS_INCLUDE" -eq 0 ]; then
+  echo "BBG blkdev helper already matches the kernel API"
   exit 0
 fi
 
-# 6.9+：声明移入内核私有头 block/blk.h；6.15+ 签名带 bool autoload
-if grep -q 'blkdev_get_no_open(dev_t dev, bool' "$KERNEL_SRC/block/blk.h" 2>/dev/null; then
-  NEW_CALL='bdev = blkdev_get_no_open(dev, true);'
-elif grep -q 'blkdev_get_no_open(dev_t dev)' "$KERNEL_SRC/block/blk.h" 2>/dev/null; then
-  NEW_CALL='bdev = blkdev_get_no_open(dev);'
-else
-  # 5.10 等旧版本没有该 API，属正常跳过，只在日志记录、不产生注解
-  echo "block/blk.h 中无 blkdev_get_no_open 声明，跳过自动适配（上游 BBG 布局可能已变化）"
-  exit 0
+TMP=$(mktemp "$(dirname -- "$BBG_C")/.blkdev_helper.XXXXXX")
+INCLUDE_TMP=
+cleanup() {
+  rm -f -- "$TMP"
+  if [ -n "$INCLUDE_TMP" ]; then rm -f -- "$INCLUDE_TMP"; fi
+}
+trap cleanup EXIT
+cp -- "$BBG_C" "$TMP"
+
+if [ "$NEEDS_CALL" -eq 1 ]; then
+  if [ "$API_FORM" = two ]; then
+    perl -0pi -e 's/\bblkdev_get_no_open\s*\(\s*dev\s*\)/blkdev_get_no_open(dev, true)/g' "$TMP"
+  else
+    perl -0pi -e 's/\bblkdev_get_no_open\s*\(\s*dev\s*,\s*true\s*\)/blkdev_get_no_open(dev)/g' "$TMP"
+  fi
 fi
 
-echo "BBG: blkdev_get_no_open 声明位于 block/blk.h，补 include 并适配调用形态"
-
-if ! grep -q '#include "blk.h"' "$BBG_C"; then
-  sed -i 's|#include <linux/blkdev.h>|#include <linux/blkdev.h>\n#include "blk.h"|' "$BBG_C"
+if [ "$NEEDS_INCLUDE" -eq 1 ]; then
+  INCLUDE_TMP=$(mktemp "$(dirname -- "$BBG_C")/.blkdev_include.XXXXXX")
+  awk '
+    { print }
+    !added && $0 ~ /^[[:space:]]*#[[:space:]]*include[[:space:]]*<linux\/blkdev\.h>/ {
+      print "#include \"blk.h\""
+      added = 1
+    }
+    END { if (!added) exit 1 }
+  ' "$TMP" > "$INCLUDE_TMP"
+  mv -- "$INCLUDE_TMP" "$TMP"
+  INCLUDE_TMP=
 fi
-sed -i "s|bdev = blkdev_get_no_open(dev);|$NEW_CALL|" "$BBG_C"
-sed -i '1i /* BBG_BLKDEV_COMPAT_DONE */' "$BBG_C"
 
-echo "BBG blkdev_helper.c 兼容补丁完成"
+chmod --reference="$BBG_C" "$TMP"
+mv -- "$TMP" "$BBG_C"
+echo "BBG blkdev helper adapted to $API_FORM-argument API"

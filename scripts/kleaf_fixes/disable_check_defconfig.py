@@ -1,49 +1,50 @@
 #!/usr/bin/env python3
-"""为 common/BUILD.bazel 里的 kernel_aarch64 关闭 kleaf 的 check_defconfig。
+"""Disable kleaf's pre-fragment check for the GKI aarch64 kernel target."""
 
-kleaf 的 common_kernel() 未显式指定时默认 check_defconfig="minimized"：
-make gki_defconfig 之后立刻 make savedefconfig，要求输出与 gki_defconfig 完全
-一致，且该检查发生在 post_defconfig_fragments（KSU fragment）应用之前。
-
-kconfig 把 select 语句也算进符号的默认值（sym_get_string_default 会 OR 上
-rev_dep）。SukiSU-Nova 的 Kconfig 里 KPM 默认 y 且 `select KALLSYMS_ALL`，
-于是 KALLSYMS_ALL 的默认值变成 y，savedefconfig 认为 CONFIG_KALLSYMS_ALL=y
-等于默认值而省略，与 gki_defconfig 的差异即触发
-"ERROR: savedefconfig does not match gki_defconfig"。
-
-fragment 无法影响该检查，因此与 build.sh 路径的
-`sed 's/check_defconfig//' build.config.gki` 保持一致，直接关闭。
-"""
-
+import pathlib
 import re
 import sys
+
+from starlark_utils import call_ranges
+
+
+TARGET_NAME = re.compile(r"(?m)^[ \t]*name[ \t]*=[ \t]*[\"']kernel_aarch64[\"'][ \t]*,[ \t]*(?:#.*)?$")
+CHECK_DEFCONFIG = re.compile(r"(?m)^[ \t]*check_defconfig[ \t]*=")
 
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print("usage: %s BUILD.bazel" % sys.argv[0], file=sys.stderr)
+        print(f"usage: {pathlib.Path(sys.argv[0]).name} BUILD.bazel", file=sys.stderr)
         return 2
 
-    path = sys.argv[1]
-    with open(path, encoding="utf-8", errors="surrogateescape") as f:
-        src = f.read()
+    path = pathlib.Path(sys.argv[1])
+    raw = path.read_bytes()
+    source = raw.decode("utf-8", errors="surrogateescape")
 
-    # 只处理 common_kernel(name = "kernel_aarch64") 这一处调用；已显式指定
-    # check_defconfig 时不重复添加（Starlark 不允许重复关键字参数）。
-    pattern = re.compile(
-        r'(common_kernel\([ \t]*\n([ \t]*))name = "kernel_aarch64",[ \t]*\n(?![ \t]*check_defconfig)'
-    )
-    src, count = pattern.subn(
-        r'\1name = "kernel_aarch64",\n\2check_defconfig = "disabled",\n', src, count=1
-    )
-    if count:
-        with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.write(src)
-        print("BUILD.bazel: 已为 kernel_aarch64 关闭 check_defconfig")
-    else:
-        print("BUILD.bazel: 未使用 common_kernel(kernel_aarch64) 或已指定 check_defconfig，跳过")
+    for _, opening, closing in call_ranges(source, "common_kernel"):
+        call = source[opening + 1 : closing]
+        name = TARGET_NAME.search(call)
+        if name is None:
+            continue
+        if CHECK_DEFCONFIG.search(call):
+            print("BUILD.bazel: kernel_aarch64 already has check_defconfig, unchanged")
+            return 0
+
+        newline = "\r\n" if "\r\n" in source else "\n"
+        name_end = opening + 1 + name.end()
+        line_end = source.find("\n", name_end, closing)
+        if line_end > 0 and source[line_end - 1] == "\r":
+            line_end -= 1
+        insert_at = closing if line_end < 0 else line_end
+        indent = name.group(0)[: len(name.group(0)) - len(name.group(0).lstrip(" \t"))]
+        updated = source[:insert_at] + newline + indent + 'check_defconfig = "disabled",' + source[insert_at:]
+        path.write_bytes(updated.encode("utf-8", errors="surrogateescape"))
+        print("BUILD.bazel: disabled check_defconfig for kernel_aarch64")
+        return 0
+
+    print("BUILD.bazel: common_kernel(kernel_aarch64) not found, unchanged")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

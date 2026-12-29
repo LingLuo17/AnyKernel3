@@ -131,7 +131,6 @@ on:
       use_net_enhance:
         required: true
         type: boolean
-        default: false
       use_kpm:
         required: false
         type: boolean
@@ -172,6 +171,9 @@ on:
         required: false
         type: boolean
         default: false
+      susfs_refs:
+        type: string
+        default: ""
       ksu_commit:
         description: "官方最新上传构建的 KernelSU 提交（从 main.yml 传入；直接触发时自动取本工作流拉取的管理器构建）"
         required: false
@@ -242,7 +244,7 @@ jobs:
       use_nomount: ${{ inputs.use_nomount || false }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       supp_op: ${{ inputs.supp_op || false }}
-      enable_susfs: ${{ inputs.ksu_mode != '禁用SUSFS' && inputs.ksu_mode != '禁用KSU' }}
+      susfs_refs: ${{ inputs.susfs_refs || needs.get-ksu-manager.outputs.susfsRefs }}
       ksu_mode: ${{ inputs.ksu_mode }}
       droidspaces: ${{ inputs.droidspaces || 'off' }}
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync || false }}

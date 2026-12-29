@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Fetch the official KernelSU or KernelSU-Next manager and source commit."""
+"""Select a phone APK, versionCode and source commit from the same upstream build."""
 
+import hashlib
 import io
 import json
 import os
@@ -8,21 +9,38 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
+from typing import NamedTuple
+from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
 
+class Manager(NamedTuple):
+    repo: str
+    branch: str
+    prefix: str
+    workflow: str = "build-manager.yml"
+    artifact: str = "manager"
+
+
+FORGEJO = "https://git.nya.shirkneko.top:20003"
+SUKISU = Manager("shirkneko/SukiSU", "main", "SukiSU_Nova")
 UPSTREAMS = {
-    "KernelSU": ("tiann/KernelSU", "main", "build-manager.yml", "KernelSU"),
-    "KernelSU-Next": ("KernelSU-Next/KernelSU-Next", "dev", "build-manager-ci.yml", "KernelSU_Next"),
+    "KernelSU": Manager("tiann/KernelSU", "main", "KernelSU"),
+    "KernelSU-Next": Manager("KernelSU-Next/KernelSU-Next", "dev", "KernelSU_Next", "build-manager-ci.yml"),
+    "SukiSU-Nova": SUKISU,
+    "BakaSU": Manager("Baka-SU/BakaSU", "main", "BakaSU", artifact="Manager-release"),
+    "FinaSU": Manager("LyraVoid/FinaSU", "master", "FinaSU"),
 }
+SHA = re.compile(r"[0-9a-f]{40}")
+CURL = ["curl", "-fsSL", "--retry", "3", "--proto", "=https"]
 
 
-def api(path, binary=False):
-    args = ["gh", "api", path]
+def github(path, binary=False):
     for attempt in range(3):
         try:
-            data = subprocess.check_output(args, timeout=300 if binary else 45)
+            data = subprocess.check_output(["gh", "api", f"repos/{path}"], timeout=300 if binary else 45)
             return data if binary else json.loads(data)
         except (subprocess.SubprocessError, json.JSONDecodeError):
             if attempt == 2:
@@ -30,40 +48,91 @@ def api(path, binary=False):
             time.sleep(2**attempt)
 
 
-def release(repo, pattern):
-    rel = api(f"repos/{repo}/releases/latest")
+def forgejo(path):
+    with tempfile.TemporaryDirectory() as tmp:
+        headers = Path(tmp) / "headers"
+        url = f"{FORGEJO}/api/v1/repos/{SUKISU.repo}/{path}"
+        data = subprocess.check_output([*CURL, "--max-time", "30", "-D", str(headers), url], timeout=150)
+        return json.loads(data), headers.read_text(encoding="latin-1")
+
+
+def select_apk(manager, names):
+    """Use exact release names to exclude Wear, spoofed, debug and unrelated APKs."""
+    suffixes = {
+        "BakaSU": ("-arm64-v8a",),
+        "SukiSU_Nova": ("-arm64-v8a", "", "-universal"),
+        "FinaSU": ("", "-universal", "-arm64-v8a"),
+    }.get(manager.prefix, ("",))
+    for abi in suffixes:
+        pattern = re.compile(rf"{manager.prefix}_v\d+(?:\.\d+)+(?:-\d+-g[0-9a-f]+)?_(\d+){abi}-release\.apk")
+        for name in names:
+            match = pattern.fullmatch(name)
+            if match:
+                return name, match[1]
+    return None
+
+
+def sukisu_commit(rel, version, rolling):
+    ref = rel["tag_name"]
+    if rolling:
+        # The rolling tag may lag the APK. The release notes identify the build.
+        match = re.search(r"(?m)^- Commit: \x60([0-9a-f]{40})\x60", rel.get("body") or "")
+        if not match:
+            raise ValueError("manager-ci has no build commit")
+        ref = match[1]
+    commits, headers = forgejo("commits?" + urlencode({"sha": ref, "limit": 1}))
+    counts = re.findall(r"(?im)^x-total-count:[ \t]*(\d+)", headers)
+    if not commits or not counts or 30996 + int(counts[-1]) != int(version):
+        raise ValueError(f"SukiSU version mismatch for {ref}")
+    sha = commits[0]["sha"]
+    if rolling and sha != ref:
+        raise ValueError("manager-ci commit mismatch")
+    return sha
+
+
+def check_digest(data, item):
+    if item.get("digest") and item["digest"] != "sha256:" + hashlib.sha256(data).hexdigest():
+        raise ValueError(f"Digest mismatch for {item['name']}")
+
+
+def release(manager, rolling=False):
+    if manager == SUKISU:
+        rel, _ = forgejo("releases/tags/manager-ci" if rolling else "releases/latest")
+    else:
+        rel = github(f"{manager.repo}/releases/latest")
     tag = rel["tag_name"]
-    if rel["draft"] or rel["prerelease"] or not re.fullmatch(r"v?\d+(?:\.\d+)+", tag):
-        raise ValueError(f"Unexpected stable release: {tag!r}")
-    for asset in rel["assets"]:
-        match = pattern.fullmatch(asset["name"])
-        if match and asset["state"] == "uploaded":
-            sha = api(f"repos/{repo}/commits/{tag}")["sha"]
-            apk = download_release(asset["browser_download_url"])
-            return match, apk, sha, tag
-    raise ValueError(f"No release manager in {repo} {tag}")
+    if rel.get("draft") or (rolling and tag != "manager-ci") or (
+        not rolling and (rel["prerelease"] or not re.fullmatch(r"v?\d+(?:\.\d+)+", tag))
+    ):
+        raise ValueError(f"Unexpected release: {tag!r}")
+    assets = {a["name"]: a for a in rel["assets"] if a.get("state", "uploaded") == "uploaded"}
+    selection = select_apk(manager, assets)
+    if not selection:
+        raise ValueError(f"No phone manager in {manager.repo} {tag}")
+    name, version = selection
+    if manager == SUKISU:
+        sha = sukisu_commit(rel, version, rolling)
+    else:
+        sha = github(f"{manager.repo}/commits/{tag}")["sha"]
+    asset = assets[name]
+    apk = subprocess.check_output([*CURL, "--max-time", "300", asset["browser_download_url"]], timeout=620)
+    check_digest(apk, asset)
+    return name, version, apk, sha, "" if rolling else tag
 
 
-def download_artifact(repo, artifact_id):
-    return api(f"repos/{repo}/actions/artifacts/{artifact_id}/zip", binary=True)
-
-
-def download_release(url):
-    return subprocess.check_output(
-        ["curl", "-fsSL", "--retry", "3", "--max-time", "120", url], timeout=300
-    )
-
-
-def uploads(repo, branch):
+def uploads(manager):
     candidates = []
     page = 1
     while True:
-        batch = api(f"repos/{repo}/actions/artifacts?name=manager&per_page=100&page={page}")
+        batch = github(f"{manager.repo}/actions/artifacts?name={manager.artifact}&per_page=100&page={page}")
         for artifact in batch["artifacts"]:
-            run = artifact.get("workflow_run") or {}
-            if (artifact["name"] == "manager" and not artifact["expired"]
-                    and run.get("head_branch") == branch and run.get("head_sha")
-                    and run.get("head_repository_id") == run.get("repository_id")):
+            ref = artifact.get("workflow_run") or {}
+            branch = ref.get("head_branch")
+            # FinaSU publishes from several upstream branches and release tags.
+            if (artifact["name"] == manager.artifact and not artifact["expired"]
+                    and branch and (branch == manager.branch or manager.prefix == "FinaSU")
+                    and ref.get("repository_id") and ref.get("head_repository_id") == ref["repository_id"]
+                    and SHA.fullmatch(ref.get("head_sha") or "")):
                 candidates.append(artifact)
         if page * 100 >= batch["total_count"] or not batch["artifacts"]:
             break
@@ -71,57 +140,65 @@ def uploads(repo, branch):
     return sorted(candidates, key=lambda a: (a["created_at"], a["id"]), reverse=True)
 
 
-def latest(repo, branch, workflow, pattern):
-    for artifact in uploads(repo, branch):
-        ref = artifact["workflow_run"]
-        try:
-            run = api(f"repos/{repo}/actions/runs/{ref['id']}")
-        except (subprocess.SubprocessError, json.JSONDecodeError) as exc:
-            print(f"::warning::Cannot inspect run {ref['id']}: {exc}")
-            continue
-        if (run.get("path") != f".github/workflows/{workflow}" or run.get("conclusion") != "success"
-                or run.get("event") not in ("push", "workflow_dispatch")
-                or run.get("head_sha") != ref["head_sha"] or run.get("head_branch") != branch
-                or (run.get("head_repository") or {}).get("full_name", "").lower() != repo.lower()):
-            continue
-        print(f"{repo} manager uploaded at {artifact['created_at']}", flush=True)
-        try:
-            archive = download_artifact(repo, artifact["id"])
-            with ZipFile(io.BytesIO(archive)) as z:
-                for entry in z.infolist():
-                    match = pattern.fullmatch(Path(entry.filename).name)
-                    if match and not entry.is_dir():
-                        apk = z.read(entry)
-                        check_apk(apk)
-                        return match, apk, ref["head_sha"], ""
-        except (BadZipFile, KeyError, subprocess.SubprocessError, OSError) as exc:
-            print(f"::warning::Cannot read manager artifact {artifact['id']}: {exc}")
-    raise ValueError(f"No usable Actions manager for {repo} on {branch}")
-
-
 def check_apk(apk):
     with ZipFile(io.BytesIO(apk)) as z:
         z.getinfo("AndroidManifest.xml")
 
 
+def latest(manager):
+    for artifact in uploads(manager):
+        ref = artifact["workflow_run"]
+        try:
+            run = github(f"{manager.repo}/actions/runs/{ref['id']}")
+            if (run["path"] != f".github/workflows/{manager.workflow}" or run["conclusion"] != "success"
+                    or run["event"] not in ("push", "workflow_dispatch")
+                    or run["head_sha"] != ref["head_sha"] or run["head_branch"] != ref["head_branch"]
+                    or (run.get("head_repository") or {}).get("full_name", "").lower() != manager.repo.lower()):
+                continue
+            archive = github(f"{manager.repo}/actions/artifacts/{artifact['id']}/zip", binary=True)
+            check_digest(archive, artifact)
+            with ZipFile(io.BytesIO(archive)) as z:
+                entries = {Path(e.filename).name: e for e in z.infolist() if not e.is_dir()}
+                selection = select_apk(manager, entries)
+                if selection:
+                    name, version = selection
+                    apk = z.read(entries[name])
+                    check_apk(apk)
+                    print(f"{manager.repo} manager uploaded at {artifact['created_at']}")
+                    return name, version, apk, ref["head_sha"], ""
+        except (BadZipFile, KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"::warning::Cannot read manager artifact {artifact['id']}: {exc}")
+    raise ValueError(f"No usable Actions manager for {manager.repo}")
+
+
 def main(variant, channel):
-    repo, branch, workflow, prefix = UPSTREAMS[variant]
-    pattern = re.compile(rf"{prefix}_v[\d.]+(?:-\d+-g[0-9a-f]+)?_(\d+)-release\.apk")
-    if channel.startswith(("最新", "测试", "latest", "test", "HEAD")):
-        match, apk, sha, tag = latest(repo, branch, workflow, pattern)
+    manager = UPSTREAMS[variant]
+    if channel == "--source":
+        base = FORGEJO if manager == SUKISU else "https://github.com"
+        print(f"{base}/{manager.repo}", manager.branch)
+        return
+    rolling = channel.startswith(("最新", "测试", "latest", "test", "HEAD"))
+    if rolling and manager != SUKISU:
+        name, version, apk, sha, tag = latest(manager)
     else:
-        match, apk, sha, tag = release(repo, pattern)
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        name, version, apk, sha, tag = release(manager, rolling)
+    if not SHA.fullmatch(sha):
         raise ValueError("Missing manager source commit")
     check_apk(apk)
-    dest = Path("manager-artifacts") / match[0]
+    outputs = {"managerVer": version, "ksuCommit": sha, "channelTag": tag}
+    if variant == "FinaSU":
+        from finasu_compat.extract_manager_cert import extract_certs
+        cert = next(extract_certs(apk), None)
+        if not cert:
+            raise ValueError("Missing FinaSU signing certificate")
+        outputs.update(managerCertSize=f"0x{len(cert):04x}", managerCertHash=hashlib.sha256(cert).hexdigest())
+    dest = Path("manager-artifacts") / name
     dest.parent.mkdir(exist_ok=True)
     dest.write_bytes(apk)
-    print(f"{dest.name} ({sha})")
+    print(f"{name} ({sha})")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-        print(f"managerVer={match[1]}\nksuCommit={sha}\nchannelTag={tag}", file=out)
-    with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-        print(f"MANAGER_VERSION={match[1]}", file=env)
+        for key, value in outputs.items():
+            print(f"{key}={value}", file=out)
 
 
 if __name__ == "__main__":
