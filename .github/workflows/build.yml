@@ -483,11 +483,6 @@ jobs:
           SUB_LEVEL: ${{ inputs.sub_level }}
         run: bash "$GITHUB_WORKSPACE/scripts/susfs_fixes/apply.sh"
 
-      - name: 禁用 FinaSU 独立 Path Hide
-        if: inputs.ksu_variant == 'FinaSU' && inputs.ksu_mode != '禁用KSU'
-        working-directory: ${{ env.KERNEL_ROOT }}
-        run: python3 "$GITHUB_WORKSPACE/scripts/finasu_compat/disable_path_hide.py"
-
       - name: 备份基准 defconfig
         run: cp "$DEFCONFIG" "$DEFCONFIG.orig"
 
@@ -1020,15 +1015,13 @@ jobs:
       - name: 配置内核选项
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
-          # KSU/KPM 依赖 KALLSYMS_ALL；基础 gki_defconfig 未显式开启时补进 fragment。
+          # 统一设置内建选项并去重，避免基础 defconfig 已含选项时生成重复 fragment。
+          bash "$GITHUB_WORKSPACE/scripts/kleaf_fixes/ensure_defconfig_enabled.sh" \
+            "$DEFCONFIG" KALLSYMS_ALL DEBUG_KERNEL TMPFS_XATTR TMPFS_POSIX_ACL
+
+          # KSU/KPM 依赖 KALLSYMS_ALL；确保它进入构建 fragment。
           # 注意 kleaf 的 savedefconfig 校验发生在 fragment 应用之前，这一行影响不到它
           # （该校验由 scripts/kleaf_fixes/disable_check_defconfig.py 关闭）。
-          grep -q '^CONFIG_KALLSYMS_ALL=y$' "$DEFCONFIG" || echo 'CONFIG_KALLSYMS_ALL=y' >> "$DEFCONFIG"
-          cat >> "$DEFCONFIG" << 'EOF'
-          CONFIG_DEBUG_KERNEL=y
-          CONFIG_TMPFS_XATTR=y
-          CONFIG_TMPFS_POSIX_ACL=y
-          EOF
 
           # 6.18 的 modpost 只要带 -u（TRIM_UNUSED_KSYMS 白名单）就把所有导出符号
           # 默认记成"受保护"（KSYM_FLAG_PROTECTED 写进 __kflagstab）；内核在
