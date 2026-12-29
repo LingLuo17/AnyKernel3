@@ -10,10 +10,11 @@
 
 name: 构建内核
 
-# 同一分支的测试构建和常规构建互不取消
+# 同一分支的常规构建和测试构建分别排队，保留正在运行和等待中的任务
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.test_build && ':test' || '' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: write
