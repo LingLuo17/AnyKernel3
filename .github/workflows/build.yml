@@ -130,6 +130,9 @@ jobs:
       ANDROID_VERSION: ${{ inputs.android_version }}
       KERNEL_VERSION: ${{ inputs.kernel_version }}
       ENABLE_SUSFS: ${{ (inputs.enable_susfs && inputs.ksu_mode == '关闭' && 'true') || 'false' }}
+      ENABLE_DROIDSPACES: ${{ inputs.droidspaces != 'off' }}
+      ENABLE_BBG: ${{ inputs.use_bbg }}
+      ENABLE_NETWORK: ${{ inputs.use_net_enhance }}
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
       CCACHE_NOHASHDIR: "true"
       CCACHE_HARDLINK: "true"
@@ -485,15 +488,6 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}
         run: python3 "$GITHUB_WORKSPACE/scripts/finasu_compat/disable_path_hide.py"
 
-      - name: 克隆 Droidspaces 补丁仓库
-        if: inputs.droidspaces != 'off'
-        run: |
-          if ! git clone --depth 1 https://github.com/ravindu644/Droidspaces-OSS.git /tmp/Droidspaces-OSS; then
-            echo "::error::Droidspaces 补丁仓库克隆失败"
-            exit 1
-          fi
-          echo "DROIDSPACES_PATCHES=/tmp/Droidspaces-OSS/Documentation/resources/kernel-patches/GKI" >> $GITHUB_ENV
-
       - name: 备份基准 defconfig
         run: cp "$DEFCONFIG" "$DEFCONFIG.orig"
 
@@ -534,321 +528,14 @@ jobs:
       - name: 集成 Droidspaces 支持
         if: inputs.droidspaces != 'off'
         working-directory: ${{ env.KERNEL_ROOT }}/common
-        run: |
-          KERNEL_VER="${{ inputs.kernel_version }}"
-          SLOT="${{ inputs.droidspaces }}"
+        env:
+          SLOT: ${{ inputs.droidspaces }}
+        run: bash "$GITHUB_WORKSPACE/scripts/droidspaces/apply.sh" "$SLOT"
 
-          # 678 -> 6_7_8, 123 -> 1_2_3, 345 -> 3_4_5
-          SLOT_NAME=$(echo "$SLOT" | sed 's/\(.\)/\1_/g; s/_$//')
-          echo "应用 Droidspaces SYSVIPC kABI 修复补丁 (槽位: $SLOT / $SLOT_NAME)..."
-          case "$KERNEL_VER" in
-            6.12)
-              PATCH_FILE="$DROIDSPACES_PATCHES/kernel-6.12/001.GKI-6.12-or-above-fix_sysvipc_kabi.patch"
-              ;;
-            5.10|5.15|6.1|6.6)
-              PATCH_FILE="$DROIDSPACES_PATCHES/below-kernel-6.12/001.GKI-below-6.12-fix_sysvipc_kabi_${SLOT_NAME}.patch"
-              ;;
-            *)
-              echo "::warning::Droidspaces: 未适配的内核版本 $KERNEL_VER，跳过补丁"
-              exit 0
-              ;;
-          esac
-          if [ ! -f "$PATCH_FILE" ]; then
-            echo "::error::未找到 Droidspaces 补丁文件: $PATCH_FILE"
-            exit 1
-          fi
-          if ! patch -p1 --forward < "$PATCH_FILE"; then
-            echo "::warning::SYSVIPC kABI 补丁应用失败，可能已应用或上下文不匹配"
-          fi
-
-          # 5.10 及以下还需要 POSIX_MQUEUE 的 kABI 修复
-          if [ "$KERNEL_VER" = "5.10" ]; then
-            echo "应用 Droidspaces POSIX_MQUEUE kABI 修复补丁 (5.10)..."
-            POSIX_PATCH="$DROIDSPACES_PATCHES/below-kernel-6.12/002.5.10_or_lower_use_android_abi_padding_for_posix_mqueue.patch"
-            if ! patch -p1 --forward < "$POSIX_PATCH"; then
-              echo "::warning::POSIX_MQUEUE kABI 补丁应用失败，可能已应用或上下文不匹配"
-            fi
-          fi
-
-          # Android 16 / 6.12 的 rust_binder.ko 在启用 IPC_NS 后会引用
-          # init_ipc_ns 与 put_ipc_ns，但当前 AOSP common 分支尚未导出这两个符号。
-          # 这里补齐导出，避免 modpost 因 undefined symbol 失败。
-          if [ "$KERNEL_VER" = "6.12" ]; then
-            if [ -f "ipc/msgutil.c" ] && ! grep -qF 'EXPORT_SYMBOL(init_ipc_ns);' "ipc/msgutil.c"; then
-              sed -i '/^struct msg_msgseg {/i EXPORT_SYMBOL(init_ipc_ns);' "ipc/msgutil.c"
-              echo "已为 init_ipc_ns 补充符号导出"
-            fi
-
-            if [ -f "ipc/namespace.c" ] && ! grep -qF 'EXPORT_SYMBOL(put_ipc_ns);' "ipc/namespace.c"; then
-              sed -i '/^static struct ns_common \*ipcns_get(/i EXPORT_SYMBOL(put_ipc_ns);' "ipc/namespace.c"
-              echo "已为 put_ipc_ns 补充符号导出"
-            fi
-          fi
-
-          echo "添加 Droidspaces 内核配置..."
-          # 按文档规则逐个处理: 已启用则跳过, "# not set" 则替换, 不存在则追加
-          enable_config() {
-            local cfg="$1"
-            if grep -q "^${cfg}=y" "$DEFCONFIG"; then
-              echo "  已启用: $cfg"
-            elif grep -q "^# ${cfg} is not set" "$DEFCONFIG"; then
-              sed -i "s/^# ${cfg} is not set$/${cfg}=y/" "$DEFCONFIG"
-              echo "  已切换: $cfg"
-            else
-              echo "${cfg}=y" >> "$DEFCONFIG"
-              echo "  已添加: $cfg"
-            fi
-          }
-
-          config_defined() {
-            local name="${1#CONFIG_}"
-            grep -RqsE --include='Kconfig*' "^[[:space:]]*(menuconfig|config)[[:space:]]+${name}$" .
-          }
-
-          enable_config_if_defined() {
-            local cfg="$1"
-            if config_defined "$cfg"; then
-              enable_config "$cfg"
-            else
-              echo "  当前内核未定义: $cfg，跳过"
-            fi
-          }
-
-          # 必要配置
-          enable_config CONFIG_SYSVIPC
-          enable_config CONFIG_POSIX_MQUEUE
-          enable_config CONFIG_IPC_NS
-          enable_config CONFIG_PID_NS
-          enable_config CONFIG_DEVTMPFS
-
-          # 可选: 网络相关配置 (Docker/NAT 模式)
-          enable_config_if_defined CONFIG_NETFILTER_XT_MATCH_ADDRTYPE
-          enable_config_if_defined CONFIG_NETFILTER_XT_TARGET_LOG
-          enable_config_if_defined CONFIG_NETFILTER_XT_MATCH_RECENT
-          enable_config_if_defined CONFIG_IP_SET
-          enable_config_if_defined CONFIG_IP_SET_HASH_IP
-          enable_config_if_defined CONFIG_IP_SET_HASH_NET
-          enable_config_if_defined CONFIG_NETFILTER_XT_SET
-
-          # REJECT 目标在不同内核版本上的符号名可能不同，按实际存在的配置启用
-          enable_config_if_defined CONFIG_NETFILTER_XT_TARGET_REJECT
-          enable_config_if_defined CONFIG_IP_NF_TARGET_REJECT
-
-          echo "Droidspaces 集成完成"
-
-          echo "GKI6.6 普通用户联网专用配置 (Droidspaces)"
-          # 专门处理 =n 类型的配置（安卓网络权限必须关闭）
-          disable_config() {
-            local cfg="$1"
-            if grep -q "^${cfg}=n" "$DEFCONFIG"; then
-              echo "  已禁用: $cfg"
-            elif grep -q "^${cfg}=y" "$DEFCONFIG"; then
-              sed -i "s/^${cfg}=y$/${cfg}=n/" "$DEFCONFIG"
-              echo "  已关闭: $cfg"
-            else
-              echo "# ${cfg} is not set" >> "$DEFCONFIG"
-              echo "  已添加并禁用: $cfg"
-            fi
-          }
-
-          if [[ "${{ inputs.android_version }}" == "android15" && "${{ inputs.kernel_version }}" == "6.6" ]]; then
-            # 1. 开启用户命名空间（必须）
-            # enable_config_if_defined CONFIG_USER_NS
-            # 2. 关闭安卓严格网络控制（必须）
-            disable_config CONFIG_ANDROID_PARANOID_NETWORK
-          fi
-
-      - name: 注入 NTSync 内核配置
+      - name: 集成 NTSync
         if: inputs.droidspaces != 'off' && inputs.droidspaces_ntsync
         working-directory: ${{ env.KERNEL_ROOT }}/common
-        run: |
-          set -e
-          echo "=== 开始注入 NTSync 内核补丁 ==="
-          echo "Android 版本: ${{ inputs.android_version }}"
-          echo "Kernel 版本: ${{ inputs.kernel_version }}"
-
-          case "${{ inputs.android_version }}-${{ inputs.kernel_version }}" in
-            android12-5.10)
-              NTSYNC_PATCH="ntsync_compat_android12-5.10"
-              ;;
-            android13-5.15)
-              NTSYNC_PATCH="ntsync_compat_android13-5.15"
-              ;;
-            android14-6.1)
-              NTSYNC_PATCH="ntsync_compat_android14-6.1"
-              ;;
-            android15-6.6)
-              NTSYNC_PATCH="ntsync_compat_android15-6.6"
-              ;;
-            android16-6.12)
-              NTSYNC_PATCH="ntsync_compat_android16-6.12"
-              ;;
-            *)
-              echo "::warning::NTSync: 未适配 ${{ inputs.android_version }} / ${{ inputs.kernel_version }}，跳过补丁"
-              exit 0
-              ;;
-          esac
-
-          ntsync_fail() {
-            echo "::error::$1"
-            exit 1
-          }
-
-          NTSYNC_PATCH_URL="https://raw.githubusercontent.com/Goldzxcbug/Droidspaces_Kernel_patch/refs/heads/main/NTsync"
-          NTSYNC_COMPAT_HEADER="$GITHUB_WORKSPACE/scripts/ntsync_compat/ntsync_lockdep_compat.h"
-
-          # 平台接线：Kconfig/Makefile 直接幂等写入。
-          # 上游平台补丁把「接线」和「lockdep 回移」混在一个 patch 里，任一上下文漂移都会让整步失败；
-          # 接线本身只有两行，独立写入后不再受上游补丁上下文影响。
-          ntsync_wire_misc() {
-            if ! grep -q '^config NTSYNC$' drivers/misc/Kconfig; then
-              awk '
-                !done && /^endmenu$/ {
-                  print "config NTSYNC"
-                  print "\ttristate \"NT synchronization primitive emulation\""
-                  print "\tdefault\tm"
-                  print "\thelp"
-                  print "\t  This module provides kernel support for emulation of Windows NT"
-                  print "\t  synchronization primitives. It is not a hardware driver."
-                  print ""
-                  print "\t  To compile this driver as a module, choose M here: the"
-                  print "\t  module will be called ntsync."
-                  print ""
-                  print "\t  If unsure, say N."
-                  print ""
-                  done = 1
-                }
-                { print }
-              ' drivers/misc/Kconfig > drivers/misc/Kconfig.ntsync &&
-                mv drivers/misc/Kconfig.ntsync drivers/misc/Kconfig
-            else
-              # 已存在但被标 BROKEN（6.12 主线）时摘掉依赖，否则该符号永远不可见。
-              ntsync_strip_broken
-            fi
-
-            if ! grep -Fq 'obj-$(CONFIG_NTSYNC)' drivers/misc/Makefile; then
-              printf 'obj-$(CONFIG_NTSYNC)\t\t+= ntsync.o\n' >> drivers/misc/Makefile
-            fi
-
-            ntsync_wired
-          }
-
-          # lockdep 兼容层：v5.13 才引入 lockdep_assert()/LOCK_STATE_*。
-          # 上游平台补丁的 include/linux/lockdep.h hunk 期望 lockdep_assert_none_held_once()（v5.13+），
-          # 在 5.10 上必然 reject，而 kernel/locking/lockdep.c 却会被改掉 —— 半应用的内核根本编译不过。
-          # 这里只补驱动实际用到的两个符号，不动内核 core locking 代码，语义与上游一致。
-          ntsync_inject_lockdep_compat() {
-            cp "$NTSYNC_COMPAT_HEADER" drivers/misc/ntsync_lockdep_compat.h
-            if ! grep -q 'ntsync_lockdep_compat.h' drivers/misc/ntsync.c; then
-              sed -i 's|^#define NTSYNC_NAME|#include "ntsync_lockdep_compat.h"\n\n#define NTSYNC_NAME|' drivers/misc/ntsync.c
-            fi
-            grep -q 'ntsync_lockdep_compat.h' drivers/misc/ntsync.c
-          }
-
-          ntsync_has_lockdep_api() {
-            grep -q 'define lockdep_assert(' include/linux/lockdep.h &&
-              grep -q 'LOCK_STATE_UNKNOWN' include/linux/lockdep.h &&
-              grep -q 'LOCK_STATE_NOT_HELD' include/linux/lockdep.h &&
-              grep -q 'LOCK_STATE_HELD' include/linux/lockdep.h
-          }
-
-          # 6.12 主线已带 NTSYNC 源码，但 Kconfig 里标了 depends on BROKEN，
-          # 此时不能算「已集成」，否则 defconfig 的 CONFIG_NTSYNC=y 会被 Kconfig 丢弃。
-          ntsync_kconfig_block() {
-            awk '
-              /^config NTSYNC$/ { inblk = 1; print; next }
-              inblk && /^(config |menuconfig |endmenu|source |menu )/ { exit }
-              inblk { print }
-            ' drivers/misc/Kconfig
-          }
-
-          ntsync_kconfig_wired() {
-            grep -q '^config NTSYNC$' drivers/misc/Kconfig &&
-              ! ntsync_kconfig_block |
-                grep -q '^[[:space:]]*depends on[[:space:]]*BROKEN[[:space:]]*$'
-          }
-
-          ntsync_strip_broken() {
-            grep -q '^config NTSYNC$' drivers/misc/Kconfig || return 0
-            awk '
-              /^config NTSYNC$/ { inblk = 1; print; next }
-              inblk && /^(config |menuconfig |endmenu|source |menu )/ { inblk = 0 }
-              inblk && /^[[:space:]]*depends on[[:space:]]*BROKEN[[:space:]]*$/ { next }
-              { print }
-            ' drivers/misc/Kconfig > drivers/misc/Kconfig.ntsync &&
-              mv drivers/misc/Kconfig.ntsync drivers/misc/Kconfig
-          }
-
-          ntsync_wired() {
-            ntsync_kconfig_wired &&
-              grep -Fq 'obj-$(CONFIG_NTSYNC)' drivers/misc/Makefile
-          }
-
-          if [[ -f drivers/misc/ntsync.c && -f include/uapi/linux/ntsync.h ]]; then
-            echo "NTSync 源码已存在（主线自带），跳过基础补丁"
-          elif [[ ! -e drivers/misc/ntsync.c && ! -e include/uapi/linux/ntsync.h ]]; then
-            wget -q "${NTSYNC_PATCH_URL}/ntsync_base.patch" ||
-              ntsync_fail "NTSync 基础补丁下载失败"
-            patch --batch --forward -p1 < ntsync_base.patch ||
-              ntsync_fail "NTSync 基础补丁应用失败（可能不兼容当前内核）"
-          else
-            ntsync_fail "NTSync 源码不完整（驱动与 uapi 头文件不匹配）"
-          fi
-
-          # 平台补丁：源码、Kconfig/Makefile 接线、lockdep API 三者齐备才算已集成。
-          if ntsync_wired && ntsync_has_lockdep_api; then
-            echo "NTSync 已集成，跳过平台补丁"
-          else
-            wget -q "${NTSYNC_PATCH_URL}/${NTSYNC_PATCH}.patch" ||
-              ntsync_fail "NTSync 平台补丁 ${NTSYNC_PATCH}.patch 下载失败"
-
-            # 先 dry-run：补丁一旦部分应用（lockdep.c 改了、lockdep.h 没改）内核就无法编译，
-            # 因此只在能完整应用时才真正落盘，否则整体走本地接线/兼容层。
-            if patch --batch --forward --dry-run -p1 < "${NTSYNC_PATCH}.patch" > /tmp/ntsync_platform.log 2>&1; then
-              echo "上游平台补丁可完整应用，开始应用（含 lockdep 回移）"
-              patch --batch --forward -p1 < "${NTSYNC_PATCH}.patch" ||
-                ntsync_fail "NTSync 平台补丁应用失败（可能不兼容当前内核）"
-            else
-              echo "::notice title=NTSync 兼容层::上游平台补丁上下文不匹配，改用本地接线（功能等价）"
-              sed -n '1,30p' /tmp/ntsync_platform.log
-              EXTRA_FILES=$(grep '^diff --git' "${NTSYNC_PATCH}.patch" |
-                grep -v 'drivers/misc/Kconfig' | grep -v 'drivers/misc/Makefile' |
-                grep -v 'include/linux/lockdep.h' | grep -v 'kernel/locking/lockdep.c' || true)
-              if [ -n "$EXTRA_FILES" ]; then
-                echo "::warning title=NTSync 兼容层::平台补丁还包含未适配的改动，已跳过：$EXTRA_FILES"
-              fi
-              ntsync_wire_misc || ntsync_fail "NTSync 平台接线写入失败"
-              if ntsync_has_lockdep_api; then
-                echo "内核已提供 lockdep_assert()/LOCK_STATE_*，无需 lockdep 兼容层"
-              else
-                ntsync_inject_lockdep_compat || ntsync_fail "NTSync lockdep 兼容层注入失败"
-                if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-                  echo "" >> "$GITHUB_STEP_SUMMARY"
-                  echo "> 🔧 **NTSync**：上游平台补丁与本内核上下文不匹配，已启用本地 lockdep 兼容层（功能等价，构建继续）" >> "$GITHUB_STEP_SUMMARY"
-                fi
-              fi
-            fi
-          fi
-
-          # 兜底：部分版本的平台补丁只改 Kconfig（如 6.12 仅摘 BROKEN），Makefile 接线需在此确保。
-          ntsync_wired || ntsync_wire_misc || ntsync_fail "NTSync 平台接线不完整（Kconfig/Makefile）"
-
-          cd ..
-
-          # 配置路径
-          CONFIG_PATH="./common/arch/arm64/configs/gki_defconfig"
-          echo "正在检查并启用 CONFIG_NTSYNC..."
-
-          # 移除未启用标记，再追加启用项，保证重复运行时保持幂等。
-          sed -i '/CONFIG_NTSYNC is not set/d' "$CONFIG_PATH"
-          if ! grep -q "^CONFIG_NTSYNC=y" "$CONFIG_PATH"; then
-            echo "CONFIG_NTSYNC=y" >> "$CONFIG_PATH"
-            echo "✅ 已成功启用 CONFIG_NTSYNC"
-          else
-            echo "✅ CONFIG_NTSYNC 已处于启用状态"
-          fi
-
-          echo "=== NTSync 补丁与配置注入完成 ==="
+        run: bash "$GITHUB_WORKSPACE/scripts/droidspaces/ntsync.sh"
 
       - name: 应用 Unicode 绕过修复
         if: env.ENABLE_SUSFS == 'true'
@@ -1081,7 +768,7 @@ jobs:
             exit 1
           }
 
-          if ! wget -qO /tmp/bbg_setup.sh https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh; then
+          if ! curl -fsSL --retry 4 --retry-all-errors --connect-timeout 20 -o /tmp/bbg_setup.sh https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh; then
             bbg_fail "BBG 安装脚本下载失败"
           fi
           if ! sh /tmp/bbg_setup.sh; then
@@ -1091,13 +778,19 @@ jobs:
             bbg_fail "BBG 安装结果校验失败（可能不适配当前内核目录结构）"
           fi
 
-          echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
-          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
-
-          # BBG blkdev_helper.c 只 include <linux/blkdev.h>，但 blkdev_get_no_open/
-          # blkdev_put_no_open 在 Linux 6.9+ 已移入私有头 block/blk.h（6.15+ 为双参
-          # 形态），导致 android17-6.18 编译报隐式声明；按头文件实际内容打兼容补丁
-          bash "$GITHUB_WORKSPACE/scripts/bbg_fixes/fix_blkdev_helper.sh" common
+          # 上游 BBG 已在两个调用点处理 blkdev_get_no_open 的签名及私有头文件。
+          # 显式 CONFIG_LSM 会覆盖 Kconfig 默认值，保留已有的模块和顺序。
+          bash common/scripts/config --file "$DEFCONFIG" -e BBG
+          if grep -q '^CONFIG_LSM="' "$DEFCONFIG"; then
+            lsm=$(bash common/scripts/config --file "$DEFCONFIG" --state LSM)
+            if [[ ",$lsm," != *,baseband_guard,* ]]; then
+              bash common/scripts/config --file "$DEFCONFIG" --set-str LSM "${lsm:+$lsm,}baseband_guard"
+            fi
+          else
+            sed -i -E '/^config LSM$/,/^[[:space:]]*help$/ {
+              /^[[:space:]]*default "/ { /[",]baseband_guard[,"]/! s/([",])selinux([,"])/\1selinux,baseband_guard\2/; }
+            }' common/security/Kconfig
+          fi
 
       - name: 应用网络增强（BBRv3 / IPSet / Qdisc / CIFS）
         if: inputs.use_net_enhance
@@ -1117,7 +810,7 @@ jobs:
 
           # ---------- BBRv3 补丁：按版本分派（来自 WildKernels/kernel_patches） ----------
           case "$AVER-$KVER" in
-            android12-5.10) BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android12-5.10.patch" ;;
+            android12-5.10|android13-5.10) BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android12-5.10.patch" ;;
             android13-5.15) BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android13-5.15.patch" ;;
             android14-6.1)  BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android14-6.1.patch" ;;
             android15-6.6)  BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android15-6.6.patch" ;;
@@ -1125,11 +818,14 @@ jobs:
           esac
 
           # LTS 分支的 stable 回移会使补丁上下文漂移，优先使用同名 LTS 补丁。
-          if [ -n "$BBR3_PATCH" ] && [ "${{ inputs.os_patch_level }}" = "lts" ] && [ -f "${BBR3_PATCH%.patch}-lts.patch" ]; then
-            BBR3_PATCH="${BBR3_PATCH%.patch}-lts.patch"
+          if [[ -n "$BBR3_PATCH" && "${{ inputs.os_patch_level }}" == lts ]]; then
+            LTS_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-$AVER-$KVER-lts.patch"
+            if [[ -f "$LTS_PATCH" ]]; then
+              BBR3_PATCH="$LTS_PATCH"
+            fi
           fi
 
-          # android16-6.12 无 backport 补丁，仅保留基线 BBR v1
+          # 未选用 BBRv3 补丁的内核保留基线 BBR。
           if [ -n "$BBR3_PATCH" ]; then
             [ -f "$BBR3_PATCH" ] || net_fail "BBRv3 补丁不存在：${BBR3_PATCH#"$KERNEL_PATCHES"/}"
             echo "[*] 使用 BBRv3 补丁: $(basename "$BBR3_PATCH")"
@@ -1219,10 +915,6 @@ jobs:
             set_config "CONFIG_$cfg" y
           done
           set_config CONFIG_IP_SET_MAX 65534
-          # 5.10 直接使用 defconfig 值可能未生效，在源码中补上相同上限。
-          if [ "$KVER" = "5.10" ]; then
-            sed -i 's/CONFIG_IP_SET_MAX/65534/g' net/netfilter/ipset/ip_set_core.c
-          fi
 
           # TCP 拥塞控制算法：已打 BBRv3 补丁的版本默认 bbr3，其余默认 bbr
           for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC \
@@ -1265,15 +957,11 @@ jobs:
             done
           fi
 
-          # 写后校验：关键符号必须落盘
-          grep -q '^CONFIG_IP_SET=y$' "$DEFCONFIG" || net_fail "IPSet 配置写入校验失败"
-          grep -q '^CONFIG_IP_SET_MAX=65534$' "$DEFCONFIG" || net_fail "IPSet 集合数上限配置写入校验失败"
-          grep -q '^CONFIG_NET_SCH_FQ=y$' "$DEFCONFIG" || net_fail "FQ qdisc 配置写入校验失败"
-          grep -q '^CONFIG_CIFS=y$' "$DEFCONFIG" || net_fail "CIFS 配置写入校验失败"
-          if [ -n "$BBR3_PATCH" ]; then
-            grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"$' "$DEFCONFIG" || net_fail "BBRv3 默认拥塞控制配置写入校验失败"
+          # 在编译后从 Image 校验最终生效的拥塞控制算法与网络配置。
+          if [[ -n "$BBR3_PATCH" ]]; then
+            echo "EXPECTED_TCP_CONG=bbr3" >> "$GITHUB_ENV"
           else
-            grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"$' "$DEFCONFIG" || net_fail "BBR 默认拥塞控制配置写入校验失败"
+            echo "EXPECTED_TCP_CONG=bbr" >> "$GITHUB_ENV"
           fi
           echo "[+] 网络增强配置完成"
 
@@ -1628,12 +1316,15 @@ jobs:
               fi
 
               strings "$KERNEL_DIST/Image" | grep 'Linux version' || exit 1
-              if [[ "$ENABLE_SUSFS" == true ]]; then
+              if [[ "$ENABLE_SUSFS" == true || "$ENABLE_DROIDSPACES" == true || "$ENABLE_BBG" == true || "$ENABLE_NETWORK" == true ]]; then
                 # 从即将打包的 Image 读取实际生效的配置，不接受 defconfig 或 fragment。
                 if ! sh common/scripts/extract-ikconfig "$KERNEL_DIST/Image" > "$LOG_DIR/kernel.config"; then
                   echo "::error::无法从 Image 提取最终内核配置，停止打包"
                   exit 1
                 fi
+                bash "$GITHUB_WORKSPACE/scripts/verify_features.sh" "$LOG_DIR/kernel.config" || exit 1
+              fi
+              if [[ "$ENABLE_SUSFS" == true ]]; then
                 python3 "$GITHUB_WORKSPACE/scripts/susfs_fixes/inline.py" verify "$KSU_VARIANT" "$LOG_DIR/kernel.config" || exit 1
               fi
               echo "KERNEL_DIST=$KERNEL_DIST" >> "$GITHUB_ENV"

@@ -41,7 +41,7 @@ on:
         type: boolean
         default: false
       droidspaces:
-        description: "Droidspaces 容器支持"
+        description: "Droidspaces 容器支持 (5.10~6.6: 槽位补丁, 6.12: 开/关；带 NTSync 的选项会同时注入 NTSync)"
         required: false
         type: choice
         options:
@@ -49,6 +49,9 @@ on:
           - "678"
           - "123"
           - "345"
+          - "678 (NTSync)"
+          - "123 (NTSync)"
+          - "345 (NTSync)"
         default: "off"
       artifact_upload_mode:
         description: "构建产物上传模式"
@@ -67,11 +70,6 @@ on:
           - "禁用SUSFS"
           - "禁用KSU"
         default: "关闭"
-      droidspaces_ntsync:
-        description: "启用 Droidspaces 容器 NTSync 支持（需启用 Droidspaces）"
-        required: false
-        type: boolean
-        default: false
       use_zram:
         description: "启用 ZRAM 压缩算法"
         required: true
@@ -152,14 +150,14 @@ on:
         required: false
         type: string
         default: "off"
-      artifact_upload_mode:
-        required: false
-        type: string
-        default: "上传全部"
       droidspaces_ntsync:
         required: false
         type: boolean
         default: false
+      artifact_upload_mode:
+        required: false
+        type: string
+        default: "上传全部"
       called_from_main:
         description: "是否从 main.yml 调用（内部使用）"
         required: false
@@ -262,8 +260,8 @@ jobs:
       supp_op: false
       susfs_refs: ${{ inputs.susfs_refs || needs.get-ksu-manager.outputs.susfsRefs }}
       ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ inputs.droidspaces || 'off' }}
-      droidspaces_ntsync: ${{ inputs.droidspaces_ntsync || false }}
+      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') || inputs.droidspaces_ntsync }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
 
   # 仅在直接触发时运行，从 main.yml 调用时跳过
@@ -283,7 +281,7 @@ jobs:
       use_kpm: ${{ inputs.use_kpm }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       droidspaces: ${{ inputs.droidspaces || 'off' }}
-      droidspaces_ntsync: ${{ inputs.droidspaces_ntsync || false }}
+      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') || inputs.droidspaces_ntsync }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
       version: ${{ inputs.version || '' }}
       build_time: ${{ inputs.build_time || '' }}

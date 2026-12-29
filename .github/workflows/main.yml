@@ -208,9 +208,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}
       called_from_main: true
 
   # ==================== Android 13 - 5.10 构建 ====================
@@ -237,9 +236,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}
       called_from_main: true
 
   # ==================== Android 13 - 5.15 构建 ====================
@@ -266,9 +264,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}
       called_from_main: true
 
   # ==================== Android 14 - 5.15 构建 ====================
@@ -295,9 +292,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}
       called_from_main: true
 
   # ==================== Android 14 - 6.1 构建 ====================
@@ -324,9 +320,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}
       called_from_main: true
 
   # ==================== Android 15 - 6.6 构建 ====================
@@ -353,9 +348,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}
       called_from_main: true
 
   # ==================== Android 16 - 6.12 构建 ====================
@@ -382,9 +376,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}
       called_from_main: true
 
   # ==================== Android 17 - 6.18 构建 ====================
@@ -411,9 +404,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount }}
       cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
       ksu_mode: ${{ inputs.ksu_mode }}
-      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
-      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}
       called_from_main: true
 
   # ==================== 收集补丁冲突文件 ====================
