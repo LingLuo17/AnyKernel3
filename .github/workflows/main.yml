@@ -10,9 +10,9 @@
 
 name: 构建内核
 
-# 并发控制：同一分支只运行一个实例，新运行会取消旧的
+# 同一分支的测试构建和常规构建互不取消
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.test_build && ':test' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -160,6 +160,10 @@ on:
         description: "构建全部版本"
         type: boolean
         default: true
+      test_build:
+        description: "测试构建"
+        type: boolean
+        default: false
 
 jobs:
   # ==================== 获取管理器 ====================
@@ -184,11 +188,68 @@ jobs:
       version: ${{ inputs.version || '' }}
       build_time: ${{ inputs.build_time || '' }}
 
+  # ==================== 随机测试构建 ====================
+  sample-kernels:
+    if: inputs.test_build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.sample.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: 从各版本构建列表中随机抽取两个子版本
+        id: sample
+        env:
+          BUILD_INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          python -m pip install PyYAML==6.0.3
+          python scripts/sample_build_matrix.py
+
+  build-test:
+    name: "测试 ${{ matrix.android_version }}-${{ matrix.kernel_version }}.${{ matrix.display_sub || matrix.sub_level }}"
+    needs: [get-manager, sample-kernels]
+    if: ${{ !cancelled() && inputs.test_build && needs.sample-kernels.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sample-kernels.outputs.matrix) }}
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
+    with:
+      android_version: ${{ matrix.android_version }}
+      kernel_version: ${{ matrix.kernel_version }}
+      sub_level: ${{ matrix.sub_level }}
+      display_sub: ${{ matrix.display_sub || '' }}
+      os_patch_level: ${{ matrix.os_patch_level }}
+      revision: ${{ matrix.revision || 'r1' }}
+      ksu_variant: ${{ inputs.kernelsu_variant }}
+      build_channel: ${{ inputs.build_channel }}
+      susfs_refs: ${{ needs.get-manager.outputs.susfsRefs }}
+      ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
+      ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
+      ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
+      version: ${{ inputs.version }}
+      build_time: ${{ inputs.build_time }}
+      use_zram: ${{ inputs.use_zram }}
+      use_bbg: ${{ inputs.use_bbg }}
+      use_net_enhance: ${{ inputs.use_net_enhance }}
+      use_kpm: ${{ inputs.use_kpm }}
+      use_rekernel: ${{ inputs.use_rekernel }}
+      use_nomount: ${{ inputs.use_nomount }}
+      cve_2026_43499_patch: ${{ inputs.cve_2026_43499_patch }}
+      ksu_mode: ${{ inputs.ksu_mode }}
+      droidspaces: ${{ startsWith(inputs.droidspaces, '678') && '678' || startsWith(inputs.droidspaces, '123') && '123' || startsWith(inputs.droidspaces, '345') && '345' || 'off' }}
+      droidspaces_ntsync: ${{ contains(inputs.droidspaces, 'NTSync') }}
+      artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
+
   # ==================== Android 12 - 5.10 构建 ====================
   build-a12-5-10:
     needs: [get-manager]
     # 管理器拉取失败不阻塞构建（ksuCommit 为空则内核跟随 main HEAD）
-    if: ${{ !cancelled() && (inputs.build_a12_5_10 || inputs.build_all) }}
+    if: ${{ !cancelled() && !inputs.test_build && (inputs.build_a12_5_10 || inputs.build_all) }}
     uses: ./.github/workflows/kernel-a12-5-10.yml
     secrets: inherit
     with:
@@ -216,7 +277,7 @@ jobs:
   build-a13-5-10:
     needs: [get-manager]
     # 管理器拉取失败不阻塞构建（ksuCommit 为空则内核跟随 main HEAD）
-    if: ${{ !cancelled() && (inputs.build_a13_5_10 || inputs.build_all) }}
+    if: ${{ !cancelled() && !inputs.test_build && (inputs.build_a13_5_10 || inputs.build_all) }}
     uses: ./.github/workflows/kernel-a13-5-10.yml
     secrets: inherit
     with:
@@ -244,7 +305,7 @@ jobs:
   build-a13-5-15:
     needs: [get-manager]
     # 管理器拉取失败不阻塞构建（ksuCommit 为空则内核跟随 main HEAD）
-    if: ${{ !cancelled() && (inputs.build_a13_5_15 || inputs.build_all) }}
+    if: ${{ !cancelled() && !inputs.test_build && (inputs.build_a13_5_15 || inputs.build_all) }}
     uses: ./.github/workflows/kernel-a13-5-15.yml
     secrets: inherit
     with:
@@ -272,7 +333,7 @@ jobs:
   build-a14-5-15:
     needs: [get-manager]
     # 管理器拉取失败不阻塞构建（ksuCommit 为空则内核跟随 main HEAD）
-    if: ${{ !cancelled() && (inputs.build_a14_5_15 || inputs.build_all) }}
+    if: ${{ !cancelled() && !inputs.test_build && (inputs.build_a14_5_15 || inputs.build_all) }}
     uses: ./.github/workflows/kernel-a14-5-15.yml
     secrets: inherit
     with:
@@ -300,7 +361,7 @@ jobs:
   build-a14-6-1:
     needs: [get-manager]
     # 管理器拉取失败不阻塞构建（ksuCommit 为空则内核跟随 main HEAD）
-    if: ${{ !cancelled() && (inputs.build_a14_6_1 || inputs.build_all) }}
+    if: ${{ !cancelled() && !inputs.test_build && (inputs.build_a14_6_1 || inputs.build_all) }}
     uses: ./.github/workflows/kernel-a14-6-1.yml
     secrets: inherit
     with:
@@ -328,7 +389,7 @@ jobs:
   build-a15-6-6:
     needs: [get-manager]
     # 管理器拉取失败不阻塞构建（ksuCommit 为空则内核跟随 main HEAD）
-    if: ${{ !cancelled() && (inputs.build_a15_6_6 || inputs.build_all) }}
+    if: ${{ !cancelled() && !inputs.test_build && (inputs.build_a15_6_6 || inputs.build_all) }}
     uses: ./.github/workflows/kernel-a15-6-6.yml
     secrets: inherit
     with:
@@ -356,7 +417,7 @@ jobs:
   build-a16-6-12:
     needs: [get-manager]
     # 管理器拉取失败不阻塞构建（ksuCommit 为空则内核跟随 main HEAD）
-    if: ${{ !cancelled() && (inputs.build_a16_6_12 || inputs.build_all) }}
+    if: ${{ !cancelled() && !inputs.test_build && (inputs.build_a16_6_12 || inputs.build_all) }}
     uses: ./.github/workflows/kernel-a16-6-12.yml
     secrets: inherit
     with:
@@ -384,7 +445,7 @@ jobs:
   build-a17-6-18:
     needs: [get-manager]
     # 管理器拉取失败不阻塞构建（ksuCommit 为空则内核跟随 main HEAD）
-    if: ${{ !cancelled() && (inputs.build_a17_6_18 || inputs.build_all) }}
+    if: ${{ !cancelled() && !inputs.test_build && (inputs.build_a17_6_18 || inputs.build_all) }}
     uses: ./.github/workflows/kernel-a17-6-18.yml
     secrets: inherit
     with:
@@ -414,6 +475,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     needs:
+      - build-test
       - build-a12-5-10
       - build-a13-5-10
       - build-a13-5-15
@@ -456,6 +518,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     needs:
+      - build-test
       - build-a12-5-10
       - build-a13-5-10
       - build-a13-5-15
@@ -533,10 +596,9 @@ jobs:
           done <<< "$ARTIFACT_IDS"
 
   # ==================== 创建发布 ====================
-  # 当 release_type 不是 Actions 时，创建 GitHub Release
-  # 发布类型选择 Actions 时仅上传 Artifacts，不创建 Release
+  # 测试构建或发布类型为 Actions 时仅上传 Artifacts
   release:
-    if: ${{ always() && !cancelled() && inputs.release_type != 'Actions' }}
+    if: ${{ always() && !cancelled() && !inputs.test_build && inputs.release_type != 'Actions' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
