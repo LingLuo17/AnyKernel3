@@ -213,10 +213,6 @@ jobs:
           ZZH_PATCHES=$GITHUB_WORKSPACE
           ANYKERNEL3=$GITHUB_WORKSPACE/AnyKernel3
           ACTION_BUILD=$GITHUB_WORKSPACE/Action-Build
-          AVBTOOL=$GITHUB_WORKSPACE/kernel-build-tools/linux-x86/bin/avbtool
-          MKBOOTIMG=$GITHUB_WORKSPACE/mkbootimg/mkbootimg.py
-          UNPACK_BOOTIMG=$GITHUB_WORKSPACE/mkbootimg/unpack_bootimg.py
-          BOOT_SIGN_KEY_PATH=$GITHUB_WORKSPACE/kernel-build-tools/linux-x86/share/avb/testkey_rsa2048.pem
           EOF
 
           mkdir -p "$GITHUB_WORKSPACE/git-repo"
@@ -254,7 +250,7 @@ jobs:
           restore-keys: |
             ${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.sub_level }}-ccache-
 
-      # 仅 6.1+ 走 bazel 构建，持久化 --disk_cache 目录以加速后续构建
+      # Android 14 起走 bazel 构建，持久化 --disk_cache 目录以加速后续构建
       - name: 恢复 bazel 磁盘缓存
         if: inputs.android_version != 'android12' && inputs.android_version != 'android13'
         uses: actions/cache@v5
@@ -265,7 +261,8 @@ jobs:
             ${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.sub_level }}-bazel-
             ${{ inputs.android_version }}-${{ inputs.kernel_version }}-bazel-
           
-      - name: 缓存工具链
+      - name: 缓存 Boot 工具链
+        if: inputs.artifact_upload_mode == '上传全部'
         id: cache-toolchain
         uses: actions/cache@v5
         with:
@@ -274,17 +271,13 @@ jobs:
             mkbootimg
           key: toolchain-${{ runner.os }}-v1
 
-      - name: 下载工具链
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+      - name: 下载 Boot 工具链
+        if: inputs.artifact_upload_mode == '上传全部' && steps.cache-toolchain.outputs.cache-hit != 'true'
         run: |
           AOSP_MIRROR=https://android.googlesource.com
           BRANCH=main-kernel-build-2024
           git clone $AOSP_MIRROR/kernel/prebuilts/build-tools -b $BRANCH --depth 1 kernel-build-tools
           git clone $AOSP_MIRROR/platform/system/tools/mkbootimg -b $BRANCH --depth 1 mkbootimg
-
-      - name: 生成签名密钥
-        run: |
-          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 > $BOOT_SIGN_KEY_PATH
 
       - name: 配置 Git
         run: |
@@ -304,11 +297,15 @@ jobs:
           clone_with_retry https://github.com/WildKernels/AnyKernel3.git AnyKernel3 -b "$ANYKERNEL_BRANCH"
           rm -rf AnyKernel3/.git
 
-          echo "准备补丁资源..."
-          clone_with_retry https://github.com/WildKernels/kernel_patches.git kernel_patches
-          clone_with_retry https://github.com/ShirkNeko/SukiSU_patch.git SukiSU_patch
-          echo "使用当前仓库补丁目录: $ZZH_PATCHES"
-          clone_with_retry https://github.com/Numbersf/Action-Build.git Action-Build --depth=1
+          if [[ $ENABLE_DROIDSPACES == true || $ENABLE_NETWORK == true || $KERNEL_VERSION == 6.6 ]]; then
+            clone_with_retry https://github.com/WildKernels/kernel_patches.git kernel_patches
+          fi
+          if [[ "${{ inputs.use_zram }}" == true ]]; then
+            clone_with_retry https://github.com/ShirkNeko/SukiSU_patch.git SukiSU_patch
+          fi
+          if [[ $ENABLE_SUSFS == true ]]; then
+            clone_with_retry https://github.com/Numbersf/Action-Build.git Action-Build --depth=1
+          fi
 
       - name: 初始化并同步内核源码
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -413,29 +410,9 @@ jobs:
             exit 1
           fi
 
-      - name: 修复 glibc 2.38 兼容性
+      - name: 修复旧版 libsubcmd 的 glibc 兼容性
         working-directory: ${{ env.KERNEL_ROOT }}/common
-        run: |
-          # glibc 2.38+ 上 -D_GNU_SOURCE 编译的 libsubcmd 会把 strtol 族重定向到
-          # __isoc23_strtol；旧版 tools/bpf/resolve_btfids/Makefile 构建 subcmd 时
-          # 不传内核侧 CFLAGS（编译走系统头文件，链接旧工具链时报 undefined
-          # symbol）。按 Makefile 是否仍为旧格式（subcmd 构建行没有
-          # EXTRA_CFLAGS）检测并修复，不再按子版本号猜测上游回移点，
-          # android14-5.15.110 等旧分支同样命中。
-          GLIBC_VERSION=$(ldd --version 2>/dev/null | head -n 1 | awk '{print $NF}')
-
-          if grep -q '\$(Q)\$(MAKE) -C \$(SUBCMD_SRC) OUTPUT=' tools/bpf/resolve_btfids/Makefile 2>/dev/null \
-            && [ "$(printf '%s\n' "2.38" "$GLIBC_VERSION" | sort -V | head -n1)" = "2.38" ]; then
-            echo "应用 glibc 2.38 兼容性修复..."
-            sed -i '/\$(Q)\$(MAKE) -C \$(SUBCMD_SRC) OUTPUT=\$(abspath \$(dir \$@))\/ \$(abspath \$@)/s//$(Q)$(MAKE) -C $(SUBCMD_SRC) EXTRA_CFLAGS="$(CFLAGS)" OUTPUT=$(abspath $(dir $@))\/ $(abspath $@)/' tools/bpf/resolve_btfids/Makefile 2>/dev/null || true
-
-            if [[ "${{ inputs.kernel_version }}" == "5.10" || "${{ inputs.kernel_version }}" == "5.15" ]]; then
-              sed -i '/char \*buf = NULL;/a int i;' tools/lib/subcmd/parse-options.c 2>/dev/null || true
-              sed -i 's/for (int i = 0; subcommands\[i\]; i++) {/for (i = 0; subcommands[i]; i++) {/' tools/lib/subcmd/parse-options.c 2>/dev/null || true
-              sed -i '/if (subcommands) {/a int i;' tools/lib/subcmd/parse-options.c 2>/dev/null || true
-              sed -i 's/for (int i = 0; subcommands\[i\]; i++)/for (i = 0; subcommands[i]; i++)/' tools/lib/subcmd/parse-options.c 2>/dev/null || true
-            fi
-          fi
+        run: bash "$GITHUB_WORKSPACE/scripts/fix_subcmd.sh"
 
       - name: 添加 一加 骁龙8 Elite/Gen5 处理器支持
         if: inputs.supp_op
@@ -1223,34 +1200,8 @@ jobs:
             fi
           fi
           
-      - name: 准备 Bazel 配置片段
-        working-directory: ${{ env.KERNEL_ROOT }}
-        run: |
-          set -euo pipefail
-          if [ -f build/build.sh ]; then
-            echo "当前使用 build.sh，跳过 Bazel fragment"
-            exit 0
-          fi
-          if [ ! -f "$DEFCONFIG.orig" ] || [ ! -f "$DEFCONFIG" ]; then
-            echo "::error::生成 Bazel fragment 所需的 defconfig 文件缺失"
-            exit 1
-          fi
-
-          FRAG=common/arch/arm64/configs/ksu.fragment
-          mkdir -p "$(dirname "$FRAG")"
-          : > "$FRAG"
-          set +e
-          diff "$DEFCONFIG.orig" "$DEFCONFIG" \
-            | awk 'index($0, "> ") == 1 { sub(/^> /, ""); sub(/^[[:space:]]*/, ""); print }' > "$FRAG"
-          DIFF_STATUS=${PIPESTATUS[0]}
-          set -e
-          if [ "$DIFF_STATUS" -gt 1 ]; then
-            echo "::error::比较 defconfig 失败，无法生成 Bazel fragment"
-            exit "$DIFF_STATUS"
-          fi
-          cp "$DEFCONFIG.orig" "$DEFCONFIG"
-          echo "已固定生成 Bazel fragment，供所有超时重试复用"
-          cat "$FRAG"
+      - name: 准备内核构建配置
+        run: bash scripts/build_kernel.sh prepare
 
       - name: 编译内核
         id: compile_kernel
@@ -1260,84 +1211,7 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           retry_on: timeout
-          command: |
-            LOG_DIR="$GITHUB_WORKSPACE/build-logs"
-            ATTEMPT_FILE="$LOG_DIR/.compile-attempt"
-            mkdir -p "$LOG_DIR"
-
-            # 为 retry 的每次执行生成独立日志
-            ATTEMPT=1
-            if [ -s "$ATTEMPT_FILE" ]; then
-              read -r LAST_ATTEMPT < "$ATTEMPT_FILE"
-              if [[ "$LAST_ATTEMPT" =~ ^[0-9]+$ ]]; then
-                ATTEMPT=$((LAST_ATTEMPT + 1))
-              fi
-            fi
-            echo "$ATTEMPT" > "$ATTEMPT_FILE"
-            LOG_FILE="$LOG_DIR/compile-attempt-${ATTEMPT}.log"
-
-            set -o pipefail
-            {
-              echo "编译尝试: $ATTEMPT"
-              echo "开始时间: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-              echo "当前 KSU 最新提交日期: ${KSU_LATEST_COMMIT_DATE}"
-              echo "当前 SUSFS 最新提交日期: ${SUSFS_LATEST_COMMIT_DATE:-未启用}"
-              set -ex
-              cd "$KERNEL_ROOT"
-
-              if [ -f ./common/build.config.gki.aarch64 ]; then
-                sed -i 's/BUILD_SYSTEM_DLKM=1/BUILD_SYSTEM_DLKM=0/' ./common/build.config.gki.aarch64
-                sed -i '/MODULES_ORDER=android\/gki_aarch64_modules/d' ./common/build.config.gki.aarch64
-                sed -i '/KMI_SYMBOL_LIST_STRICT_MODE/d' ./common/build.config.gki.aarch64
-              fi
-
-              if [ -f "build/build.sh" ]; then
-                LTO=thin BUILD_CONFIG=common/build.config.gki.aarch64 build/build.sh CC="/usr/bin/ccache clang" || exit 1
-                KERNEL_DIST="$KERNEL_ROOT/out/$ANDROID_VERSION-$KERNEL_VERSION/dist"
-              else
-                FRAG="common/arch/arm64/configs/ksu.fragment"
-                echo "=== KSU Fragment 内容 ==="
-                cat "$FRAG"
-                echo "========================="
-                FRAG_FLAG=""
-                if [ -s "$FRAG" ]; then
-                  FRAG_FLAG="--defconfig_fragment=//common:arch/arm64/configs/ksu.fragment"
-                fi
-                LTO_FLAG="--lto=thin"
-                # 6.12 及更新的 GKI 在 bazel 下固定 none
-                KVER_NUM="${{ inputs.kernel_version }}"
-                if [ "$(printf '%s\n' "6.12" "$KVER_NUM" | sort -V | head -1)" = "6.12" ]; then
-                  LTO_FLAG="--lto=none"
-                fi
-                tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast $LTO_FLAG $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
-                KERNEL_DIST="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
-              fi
-
-              strings "$KERNEL_DIST/Image" | grep 'Linux version' || exit 1
-              if [[ "$ENABLE_SUSFS" == true || "$ENABLE_DROIDSPACES" == true || "$ENABLE_BBG" == true || "$ENABLE_NETWORK" == true ]]; then
-                # 从即将打包的 Image 读取实际生效的配置，不接受 defconfig 或 fragment。
-                if ! sh common/scripts/extract-ikconfig "$KERNEL_DIST/Image" > "$LOG_DIR/kernel.config"; then
-                  echo "::error::无法从 Image 提取最终内核配置，停止打包"
-                  exit 1
-                fi
-                bash "$GITHUB_WORKSPACE/scripts/verify_features.sh" "$LOG_DIR/kernel.config" || exit 1
-              fi
-              if [[ "$ENABLE_SUSFS" == true ]]; then
-                python3 "$GITHUB_WORKSPACE/scripts/susfs_fixes/inline.py" verify "$KSU_VARIANT" "$LOG_DIR/kernel.config" || exit 1
-              fi
-              echo "KERNEL_DIST=$KERNEL_DIST" >> "$GITHUB_ENV"
-
-              echo "当前 KSU 最新提交日期: ${KSU_LATEST_COMMIT_DATE}"
-              echo "当前 SUSFS 最新提交日期: ${SUSFS_LATEST_COMMIT_DATE:-未启用}"
-              echo "如果日期不同或相差过远则补丁失效、编译失败"
-            } 2>&1 | tee "$LOG_FILE"
-
-            BUILD_STATUS=${PIPESTATUS[0]}
-            {
-              echo "结束时间: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-              echo "退出码: $BUILD_STATUS"
-            } >> "$LOG_FILE"
-            exit "$BUILD_STATUS"
+          command: bash "$GITHUB_WORKSPACE/scripts/build_kernel.sh" compile
 
       - name: 整理编译失败日志
         if: ${{ always() && steps.compile_kernel.outcome == 'failure' }}
@@ -1377,76 +1251,12 @@ jobs:
           retention-days: 7
           compression-level: 9
 
-      - name: 准备 Boot 镜像
-        run: |
-          mkdir -p bootimgs
-          cp "$KERNEL_DIST/Image" "$KERNEL_DIST/Image.lz4" ./bootimgs/
-          cp "$KERNEL_DIST/Image" "$KERNEL_DIST/Image.lz4" ./
-          gzip -n -k -f -9 ./Image > ./Image.gz
-
-      - name: 创建 AnyKernel3 压缩包
-        if: inputs.artifact_upload_mode == '上传全部'
-        run: |
-          cd "$ANYKERNEL3"
-          ZIP_NAME="${AK3_NAME}-AnyKernel3.zip"
-          mv ../Image ./Image
-          zip -r "../$ZIP_NAME" ./*
-
-      - name: 整理 AnyKernel3 刷入包 (仅上传模式)
-        if: inputs.artifact_upload_mode != '上传全部'
-        run: |
-          mv ./Image "$ANYKERNEL3/Image"
-          mkdir -p "$GITHUB_WORKSPACE/AnyKernel3-package"
-          cp -a "$ANYKERNEL3/." "$GITHUB_WORKSPACE/AnyKernel3-package/"
-
-      - name: 构建 Boot 镜像 (Android 12)
-        if: inputs.android_version == 'android12'
-        working-directory: bootimgs
-        run: |
-          GKI_URL=https://dl.google.com/android/gki/gki-certified-boot-android12-5.10-${{ inputs.os_patch_level }}_${{ inputs.revision }}.zip
-          FALLBACK_URL=https://dl.google.com/android/gki/gki-certified-boot-android12-5.10-2023-01_r1.zip
-
-          status=$(curl -sL -w "%{http_code}" "$GKI_URL" -o /dev/null)
-          if [ "$status" = "200" ]; then
-            curl -Lo gki-kernel.zip "$GKI_URL"
-          else
-            curl -Lo gki-kernel.zip "$FALLBACK_URL"
-          fi
-
-          unzip gki-kernel.zip && rm gki-kernel.zip
-          $UNPACK_BOOTIMG --boot_img="$(pwd)/boot-5.10.img"
-
-          gzip -n -k -f -9 ./Image > ./Image.gz
-
-          $MKBOOTIMG --header_version 4 --kernel Image --output boot.img --ramdisk out/ramdisk --os_version 12.0.0 --os_patch_level "${{ inputs.os_patch_level }}"
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
-          cp ./boot.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot.img
-
-          $MKBOOTIMG --header_version 4 --kernel Image.gz --output boot-gz.img --ramdisk out/ramdisk --os_version 12.0.0 --os_patch_level "${{ inputs.os_patch_level }}"
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot-gz.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
-          cp ./boot-gz.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot-gz.img
-
-          $MKBOOTIMG --header_version 4 --kernel Image.lz4 --output boot-lz4.img --ramdisk out/ramdisk --os_version 12.0.0 --os_patch_level "${{ inputs.os_patch_level }}"
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot-lz4.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
-          cp ./boot-lz4.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot-lz4.img
-
-      - name: 构建 Boot 镜像 (Android 13+)
-        if: inputs.android_version == 'android13' || inputs.android_version == 'android14' || inputs.android_version == 'android15' || inputs.android_version == 'android16' || inputs.android_version == 'android17'
-        working-directory: bootimgs
-        run: |
-          gzip -n -k -f -9 ./Image > ./Image.gz
-
-          $MKBOOTIMG --header_version 4 --kernel Image --output boot.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
-          cp ./boot.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot.img
-
-          $MKBOOTIMG --header_version 4 --kernel Image.gz --output boot-gz.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot-gz.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
-          cp ./boot-gz.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot-gz.img
-
-          $MKBOOTIMG --header_version 4 --kernel Image.lz4 --output boot-lz4.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot-lz4.img --algorithm SHA256_RSA2048 --key $BOOT_SIGN_KEY_PATH
-          cp ./boot-lz4.img ../${{ inputs.android_version }}-${{ inputs.kernel_version }}.${NAME_SUBLEVEL}-${{ inputs.os_patch_level }}-boot-lz4.img
+      - name: 打包 AnyKernel3 和所选镜像
+        env:
+          UPLOAD_MODE: ${{ inputs.artifact_upload_mode }}
+          OS_PATCH_LEVEL: ${{ inputs.os_patch_level }}
+          REVISION: ${{ inputs.revision }}
+        run: bash scripts/package_kernel.sh
 
       - name: 收集补丁冲突文件
         if: always()

@@ -126,7 +126,7 @@ jobs:
       - name: 安装依赖
         run: |
           MISSING_PKGS=""
-          for cmd in git curl jq unzip; do
+          for cmd in git curl jq; do
             command -v "$cmd" >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS $cmd"
           done
           if [ -n "$MISSING_PKGS" ]; then
@@ -163,94 +163,17 @@ jobs:
         id: add_SUSFS
         if: inputs.ksu_mode == '关闭'
         continue-on-error: true
-        run: |
-          # 上游 susfs4ksu-module 的 Actions artifacts 已全部过期，
-          # 模块现通过 GitHub Releases 发布，改为拉取最新 Release 资产
-          RELEASE_API="https://api.github.com/repos/sidex15/susfs4ksu-module/releases/latest"
-          RELEASE_JSON=""
-          for ATTEMPT in 1 2 3; do
-            RELEASE_JSON=$(curl -s --fail --max-time 30 \
-              -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" "$RELEASE_API") \
-              && [ -n "$RELEASE_JSON" ] && break
-            echo "获取 Release 信息失败，重试 ($ATTEMPT/3)..."
-            sleep 5
-          done
-          if [ -z "$RELEASE_JSON" ]; then
-            echo "无法获取 susfs4ksu-module 最新 Release 信息"
-            exit 1
-          fi
-
-          TAG_NAME=$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name')
-          ASSET_URL=$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[] | select((.name | contains("ksu_module_susfs")) and (.name | endswith(".zip"))) | .browser_download_url' | head -n 1)
-
-          if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
-            echo "Release $TAG_NAME 中未找到 ksu_module_susfs 模块 zip"
-            exit 1
-          fi
-
-          NAME="ksu_module_susfs.zip"
-          echo "下载 SUSFS 模块: $NAME (Release $TAG_NAME)"
-          if ! curl -sL --fail --retry 3 --max-time 120 -o "$NAME" "$ASSET_URL"; then
-            echo "下载 SUSFS 模块失败: $ASSET_URL"
-            exit 1
-          fi
-          echo "SUSFS_NAME=$TAG_NAME" >> $GITHUB_ENV
-
-          # 校验后解压到模块目录：产物下载即模块本身，不再套一层 zip
-          if ! unzip -t "$NAME" >/dev/null 2>&1; then
-            echo "下载的 SUSFS 模块 zip 损坏"
-            exit 1
-          fi
-          rm -rf susfs-module && mkdir -p susfs-module
-          unzip -oq "$NAME" -d susfs-module
-          rm -f "$NAME"
-          [ -f susfs-module/module.prop ] || { echo "SUSFS 模块缺少 module.prop"; exit 1; }
-          ls -la susfs-module/
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/download_module.py susfs
 
       - name: 添加 NoMount 模块
         id: add_nomount
         if: inputs.use_nomount && inputs.ksu_mode != '禁用KSU'
         continue-on-error: true
-        run: |
-          # NoMount 以挂载元模块形式随 Release 发布，启用 use_nomount 时拉取最新模块 zip
-          RELEASE_API="https://api.github.com/repos/maxsteeel/nomount/releases/latest"
-          RELEASE_JSON=""
-          for ATTEMPT in 1 2 3; do
-            RELEASE_JSON=$(curl -s --fail --max-time 30 \
-              -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" "$RELEASE_API") \
-              && [ -n "$RELEASE_JSON" ] && break
-            echo "获取 NoMount Release 信息失败，重试 ($ATTEMPT/3)..."
-            sleep 5
-          done
-          if [ -z "$RELEASE_JSON" ]; then
-            echo "无法获取 NoMount 最新 Release 信息"
-            exit 1
-          fi
-
-          TAG_NAME=$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name')
-          ASSET_URL=$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' | head -n 1)
-          if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
-            echo "Release $TAG_NAME 中未找到 NoMount 模块 zip"
-            exit 1
-          fi
-          ASSET_NAME=$(basename "$ASSET_URL")
-
-          echo "下载 NoMount 模块: $ASSET_NAME (Release $TAG_NAME)"
-          if ! curl -sL --fail --retry 3 --max-time 180 -o "$ASSET_NAME" "$ASSET_URL"; then
-            echo "下载 NoMount 模块失败: $ASSET_URL"
-            exit 1
-          fi
-          echo "NOMOUNT_NAME=$TAG_NAME" >> $GITHUB_ENV
-
-          if ! unzip -t "$ASSET_NAME" >/dev/null 2>&1; then
-            echo "下载的 NoMount 模块 zip 损坏"
-            exit 1
-          fi
-          rm -rf nomount-module && mkdir -p nomount-module
-          unzip -oq "$ASSET_NAME" -d nomount-module
-          rm -f "$ASSET_NAME"
-          [ -f nomount-module/module.prop ] || { echo "NoMount 模块缺少 module.prop"; exit 1; }
-          ls -la nomount-module/
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/download_module.py nomount
 
       - name: Notify on failure
         if: steps.add_KSU.outcome == 'failure'

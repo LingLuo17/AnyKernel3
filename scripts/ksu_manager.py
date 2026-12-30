@@ -95,6 +95,12 @@ def check_digest(data, item):
         raise ValueError(f"Digest mismatch for {item['name']}")
 
 
+def download_asset(asset):
+    data = subprocess.check_output([*CURL, "--max-time", "300", asset["browser_download_url"]], timeout=620)
+    check_digest(data, asset)
+    return data
+
+
 def release(manager, rolling=False):
     if manager == SUKISU:
         rel, _ = forgejo("releases/tags/manager-ci" if rolling else "releases/latest")
@@ -114,10 +120,7 @@ def release(manager, rolling=False):
         sha = sukisu_commit(rel, version, rolling)
     else:
         sha = github(f"{manager.repo}/commits/{tag}")["sha"]
-    asset = assets[name]
-    apk = subprocess.check_output([*CURL, "--max-time", "300", asset["browser_download_url"]], timeout=620)
-    check_digest(apk, asset)
-    return name, version, apk, sha, "" if rolling else tag
+    return name, version, download_asset(assets[name]), sha, "" if rolling else tag
 
 
 def uploads(manager):
