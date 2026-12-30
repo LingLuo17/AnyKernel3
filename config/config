@@ -19,7 +19,7 @@ custom=false
 
 # ==================== SUSFS 各分支的 commit hash ====================
 # 仅当 custom=true 时生效
-gki-android12-5.10=
+gki-android12-5.10=246
 gki-android13-5.10=
 gki-android13-5.15=
 gki-android14-5.15=
