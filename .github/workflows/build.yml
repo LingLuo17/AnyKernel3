@@ -773,6 +773,11 @@ jobs:
             bbg_fail "BBG 安装结果校验失败（可能不适配当前内核目录结构）"
           fi
 
+          if [[ -f build/build.sh && -f common/security/baseband-guard/Makefile ]]; then
+            sed -i '/^ifneq .*\/flask\.h),)$/,/^endif$/s/^else$/else ifdef CONFIG_BBG/' \
+              common/security/baseband-guard/Makefile
+          fi
+
           # 上游 BBG 已在两个调用点处理 blkdev_get_no_open 的签名及私有头文件。
           # 显式 CONFIG_LSM 会覆盖 Kconfig 默认值，保留已有的模块和顺序。
           bash common/scripts/config --file "$DEFCONFIG" -e BBG

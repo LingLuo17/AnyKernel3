@@ -24,9 +24,11 @@ kbuild=KernelSU/kernel/Kbuild
 if ! grep -q '^ksu_other_hooks :=' "$kbuild"; then
   cat >> "$kbuild" <<'EOF'
 
+ifneq ($(filter y m,$(CONFIG_KSU)),)
 ksu_other_hooks := $(filter hook/syscall_hook_manager.o hook/syscall_event_bridge.o,$(kernelsu-objs) $(kernelsu-y))
 ifneq ($(strip $(ksu_other_hooks)),)
 $(error SUSFS Inline conflicts with $(ksu_other_hooks))
+endif
 endif
 EOF
 fi
