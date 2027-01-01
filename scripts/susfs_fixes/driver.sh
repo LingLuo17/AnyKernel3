@@ -184,39 +184,8 @@ PYEOF
     verify_official_susfs_driver "KernelSU"
     ;;
   "KernelSU-Next")
-    echo "KernelSU-Next: 校验并适配 pershoot dev-susfs 原生 SUSFS 驱动"
-    # 管理器使用官方 APK：UAPI 版本上报对齐所选官方提交，SUSFS 模式下钩子类型显示为 Inline (SuSFS)
-    python3 - "$KERNEL_ROOT/KernelSU/kernel/supercall/dispatch.c" "${KSU_UAPI:-7}" <<'PYEOF'
-import sys
-
-path, uapi = sys.argv[1], sys.argv[2]
-if not uapi.isdigit():
-    raise SystemExit("::error::KSU_UAPI 不是有效数字: " + uapi)
-s = open(path, encoding="utf-8", errors="surrogateescape").read()
-
-old_uapi = "    cmd.uapi_version = KERNEL_SU_UAPI_VERSION;"
-if s.count(old_uapi) != 1:
-    raise SystemExit("::error::dispatch.c: uapi_version anchor mismatch")
-s = s.replace(old_uapi, "    cmd.uapi_version = " + uapi + ";", 1)
-
-old_mode = (
-    "#elif defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) || defined(CONFIG_KPROBES)\n"
-    "    strscpy(cmd.mode, \"Hybrid\", sizeof(cmd.mode));\n"
-    "#else\n"
-    "    strscpy(cmd.mode, \"Inline\", sizeof(cmd.mode));\n"
-    "#endif\n"
-)
-new_mode = (
-    "#else\n"
-    "    strscpy(cmd.mode, \"Inline (SuSFS)\", sizeof(cmd.mode));\n"
-    "#endif\n"
-)
-if s.count(old_mode) != 1:
-    raise SystemExit("::error::dispatch.c: hook mode anchor mismatch")
-s = s.replace(old_mode, new_mode, 1)
-open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
-print(f"dispatch.c: UAPI 已对齐为 {uapi}，SUSFS 钩子模式显示为 Inline (SuSFS)")
-PYEOF
+    echo "KernelSU-Next: apply the SUSFS port to the official manager commit"
+    bash "$SCRIPT_DIR/apply_next.sh"
     verify_official_susfs_driver "KernelSU-Next"
     ;;
   *) echo "::error::Unknown KernelSU variant: $KSU_VARIANT" >&2; exit 1 ;;

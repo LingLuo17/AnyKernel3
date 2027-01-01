@@ -95,7 +95,7 @@ print("ksu_handle_sys_read 声明与调用已对齐驱动三参数原型")
 PYEOF
 fi
 
-# pershoot selinux_hide.c 的函数指针在 6.6+ 需显式与 NULL 比较，规避 -Werror=pointer-bool-conversion
+# 旧版驱动的函数指针在 6.6+ 需显式与 NULL 比较，规避 -Werror=pointer-bool-conversion
 SELINUX_HIDE_C="$KERNEL_ROOT/KernelSU/kernel/feature/selinux_hide.c"
 if [ -f "$SELINUX_HIDE_C" ] && grep -qF 'static void (*security_dump_masked_av_fn)' "$SELINUX_HIDE_C"; then
   sed -i 's/if (security_dump_masked_av_fn)/if (security_dump_masked_av_fn != NULL)/g; s/if (context_struct_compute_av_fn)/if (context_struct_compute_av_fn != NULL)/g' "$SELINUX_HIDE_C"

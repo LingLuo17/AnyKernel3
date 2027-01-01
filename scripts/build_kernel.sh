@@ -42,6 +42,14 @@ build() {
 verify_image() {
   local image="$dist/Image" config="$log_dir/kernel.config"
   strings "$image" | grep 'Linux version'
+  # Confirm the official KernelSU-Next commit's version was compiled into Image.
+  if [[ ${KSU_VARIANT:-} == KernelSU-Next && -n ${KSU_BUILD_VERSION:-} ]]; then
+    if ! LC_ALL=C grep -aEq "welcome to KernelSU version $KSU_BUILD_VERSION(,|$)" "$image" ||
+       ! LC_ALL=C grep -azFxq -- "${KSUN_BUILD_TAG:?}" "$image"; then
+      echo "::error::KernelSU-Next Image version does not match $KSUN_BUILD_TAG ($KSU_BUILD_VERSION)"
+      return 1
+    fi
+  fi
   if [[ $ENABLE_SUSFS == true || $ENABLE_DROIDSPACES == true ||
         $ENABLE_BBG == true || $ENABLE_NETWORK == true ]]; then
     if ! sh common/scripts/extract-ikconfig "$image" > "$config"; then

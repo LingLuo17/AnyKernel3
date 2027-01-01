@@ -6,7 +6,7 @@ import re
 import sys
 
 
-# KernelSU's patched driver, Next's dev-susfs and BakaSU select inline with
+# Patched KernelSU and KernelSU-Next drivers and BakaSU select inline with
 # KSU_SUSFS itself. The other two have an additional Kconfig switch.
 INLINE = {
     "KernelSU": (),

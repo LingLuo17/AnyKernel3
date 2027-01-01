@@ -126,6 +126,19 @@ class KernelBuildTests(unittest.TestCase):
         self.step("prepare")
         self.step("compile", expected=1)
 
+    def test_next_image_must_match_official_source_version(self):
+        self.image()
+        self.step("prepare")
+        self.env.update(KSU_VARIANT="KernelSU-Next", KSU_BUILD_VERSION="33808", KSUN_BUILD_TAG="v3.5.0")
+        image = self.dist / "Image"
+        for code, tag in (("33809", "v3.5.0"), ("33808", "v3.5.0-1-g12a1fd1b")):
+            with self.subTest(code=code, tag=tag):
+                image.write_bytes(f"Linux version test\nKernelSU: welcome to KernelSU version {code}\n\0{tag}\0".encode())
+                self.assertIn("Image version", self.step("compile", expected=1))
+        image.write_bytes(b"Linux version test\nKernelSU: welcome to KernelSU version 33808\n\0v3.5.0\0")
+        self.step("compile")
+        self.assertEqual(self.output.read_text(), f"KERNEL_DIST={self.dist.as_posix()}\n")
+
     def test_only_verified_image_is_exported(self):
         self.image()
         self.step("prepare")

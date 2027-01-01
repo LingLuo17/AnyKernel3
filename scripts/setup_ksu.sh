@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Called from KERNEL_ROOT. The manager source and the built-in driver can differ.
+# Called from KERNEL_ROOT with the source commit selected by get-manager.
 set -euo pipefail
 source "$GITHUB_WORKSPACE/scripts/git_helpers.sh"
 source_info=$(python3 "$GITHUB_WORKSPACE/scripts/ksu_manager.py" "$KSU_VARIANT" --source)
@@ -8,6 +8,10 @@ repo="$upstream.git"
 
 if [[ -n "$KSU_COMMIT" && ! "$KSU_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
   echo "::error::Invalid manager commit"
+  exit 1
+fi
+if [[ "$KSU_VARIANT" == KernelSU-Next && -z "$KSU_COMMIT" ]]; then
+  echo "::error::KernelSU-Next requires the official manager commit"
   exit 1
 fi
 
@@ -109,31 +113,38 @@ version=""
 if [[ "$KSU_VARIANT" == SukiSU-Nova ]]; then
   setup_sukisu
 else
-  if [[ "$KSU_VARIANT" == KernelSU-Next && "$ENABLE_SUSFS" == true ]]; then
-    clone_with_retry https://github.com/pershoot/KernelSU-Next.git KernelSU --branch dev-susfs --no-checkout
-    retry_git -C KernelSU fetch "$repo" "+refs/tags/*:refs/tags/*" "+refs/heads/dev:refs/remotes/official/dev"
-    target=origin/dev-susfs
-  else
-    clone_with_retry "$repo" KernelSU --branch "$branch" --no-checkout
-    target=${KSU_COMMIT:-origin/$branch}
-  fi
+  clone_with_retry "$repo" KernelSU --branch "$branch" --no-checkout
+  target=${KSU_COMMIT:-origin/$branch}
   if [[ -n "$KSU_COMMIT" ]] && ! git -C KernelSU cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null; then
     retry_git -C KernelSU fetch "$repo" "$KSU_COMMIT"
   fi
   git -C KernelSU checkout --detach "$target"
   [[ "$(git -C KernelSU rev-parse HEAD)" == "$(git -C KernelSU rev-parse "$target^{commit}")" ]]
-  count=$(git -C KernelSU rev-list --count "${KSU_COMMIT:-HEAD}")
+  count=$(git -C KernelSU rev-list --count HEAD)
   version=$((30000 + count))
   case "$KSU_VARIANT" in
-    KernelSU|KernelSU-Next)
+    KernelSU)
       sed -i '/fetch --unshallow/d' KernelSU/kernel/Kbuild
       printf '\nKSU_VERSION := %s\n' "$version" >> KernelSU/kernel/Kbuild
-      if [[ "$KSU_VARIANT" == KernelSU-Next ]]; then
-        tag=$(git -C KernelSU describe --tags --abbrev=0 "$KSU_COMMIT" 2>/dev/null || echo "v0.0.1")
-        uapi=$(git -C KernelSU show "$KSU_COMMIT:uapi/supercall.h" | read_uapi)
-        [[ "$uapi" =~ ^[0-9]+$ ]] || { echo "::error::Missing KernelSU-Next UAPI version"; exit 1; }
-        printf 'KSU_VERSION_TAG := %s\n' "$tag" >> KernelSU/kernel/Kbuild
-        echo "KSU_UAPI=$uapi" >> "$GITHUB_ENV"
+      ;;
+    KernelSU-Next)
+      # The manager CI derives both values from this exact official commit.
+      tag=$(git -C KernelSU describe --tags --always)
+      if [[ ! "$tag" =~ ^v[0-9]+(\.[0-9]+)+(-[0-9]+-g[0-9a-f]+)?$ || ${#tag} -ge 32 ]]; then
+        echo "::error::Invalid official KernelSU-Next version tag: $tag"
+        exit 1
+      fi
+      uapi=$(read_uapi < KernelSU/uapi/supercall.h)
+      [[ "$uapi" =~ ^[0-9]+$ ]] || { echo "::error::Missing KernelSU-Next UAPI version"; exit 1; }
+      echo "KernelSU-Next: source=$KSU_COMMIT version=$version tag=$tag UAPI=$uapi"
+      echo "KSUN_BUILD_TAG=$tag" >> "$GITHUB_ENV"
+      # The SUSFS port needs pristine upstream Kbuild as its patch base.
+      if [[ "$ENABLE_SUSFS" != true ]]; then
+        if ! sed -i '/^KSU_GIT_TAG :=/s/git describe --tags --abbrev=0/git describe --tags --always/' KernelSU/kernel/Kbuild ||
+           ! grep -qF 'git describe --tags --always' KernelSU/kernel/Kbuild; then
+          echo "::error::Could not preserve the official KernelSU-Next version tag"
+          exit 1
+        fi
       fi
       ;;
     BakaSU)

@@ -297,7 +297,8 @@ jobs:
           clone_with_retry https://github.com/WildKernels/AnyKernel3.git AnyKernel3 -b "$ANYKERNEL_BRANCH"
           rm -rf AnyKernel3/.git
 
-          if [[ $ENABLE_DROIDSPACES == true || $ENABLE_NETWORK == true || $KERNEL_VERSION == 6.6 ]]; then
+          if [[ $ENABLE_DROIDSPACES == true || $ENABLE_NETWORK == true || $KERNEL_VERSION == 6.6 ||
+                ( $KSU_VARIANT == KernelSU-Next && $ENABLE_SUSFS == true ) ]]; then
             clone_with_retry https://github.com/WildKernels/kernel_patches.git kernel_patches
           fi
           if [[ "${{ inputs.use_zram }}" == true ]]; then
@@ -456,6 +457,7 @@ jobs:
         if: env.ENABLE_SUSFS == 'true'
         working-directory: ${{ env.KERNEL_ROOT }}
         env:
+          KSU_COMMIT: ${{ inputs.ksu_commit }}
           OS_PATCH_LEVEL: ${{ inputs.os_patch_level }}
           SUB_LEVEL: ${{ inputs.sub_level }}
         run: bash "$GITHUB_WORKSPACE/scripts/susfs_fixes/apply.sh"
